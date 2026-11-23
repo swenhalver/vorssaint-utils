@@ -35,6 +35,12 @@ final class ScreenCaptureSelectionOptions: ObservableObject {
     @Published var offersRepeatLastRegion = false
     /// The toolbar's Options menu is open.
     @Published var showsOptions = false
+    /// The open card shows only the timer, from the Capture button's timer segment.
+    @Published var optionsShowsTimer = false
+    /// Where the timer segment ends and the Options button starts in the
+    /// capture panel, so the card opens under the button that opened it.
+    var timerButtonMaxX: CGFloat?
+    var optionsButtonMinX: CGFloat?
     /// Set by the Markup button for the capture it starts, and read once
     /// when that capture is routed.
     var markupRequested = false
@@ -86,7 +92,7 @@ final class ScreenCaptureSelectionOptions: ObservableObject {
         target = nextTarget
         if toolChanged {
             selectedTool = tool
-            if !tool.offersOptions { showsOptions = false }
+            if !tool.offersOptions || (optionsShowsTimer && !tool.offersTimer) { showsOptions = false }
             onSelectionChange?()
         }
         if targetChanged { onTargetChange?() }

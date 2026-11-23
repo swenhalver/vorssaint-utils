@@ -14,6 +14,8 @@ struct CaptureToolbarView: View {
     @ObservedObject private var l10n = L10n.shared
     @State private var hovered: String?
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(DefaultsKey.recorderCountdown) private var recorderCountdown = 3
+    @AppStorage(DefaultsKey.screenshotDelay) private var screenshotDelay = 0
 
     private var strings: CaptureToolbarStrings { FeatureStrings.captureToolbar(l10n.language) }
 
@@ -122,9 +124,15 @@ struct CaptureToolbarView: View {
         .accessibilityLabel(help)
     }
 
+    private var timerSeconds: Int {
+        ScreenshotSupport.sanitizedDelay(options.selectedTool == .recording ? recorderCountdown : screenshotDelay)
+    }
+
     private var optionsButton: some View {
-        Button {
-            options.showsOptions.toggle()
+        let open = options.showsOptions && !options.optionsShowsTimer
+        return Button {
+            options.optionsShowsTimer = false
+            options.showsOptions = !open
         } label: {
             HStack(spacing: 4) {
                 Text(strings.optionsButton)
@@ -135,38 +143,79 @@ struct CaptureToolbarView: View {
             .foregroundStyle(.primary)
             .padding(.horizontal, 10)
             .frame(height: 36)
-            .background(Color.primary.opacity(options.showsOptions ? 0.18 : hovered == "options" ? 0.08 : 0),
+            .background(Color.primary.opacity(open ? 0.18 : hovered == "options" ? 0.08 : 0),
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 ? "options" : (hovered == "options" ? nil : hovered) }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: {
+            options.optionsButtonMinX = $0
+        }
         .accessibilityLabel(strings.optionsButton)
     }
 
+    private static let blue = Color(.sRGB, red: 0, green: 0x99 / 255.0, blue: 0xFC / 255.0)
+
+    /// Capture (or Record) with the timer as a split segment on its right,
+    /// like a macOS split button: the left part captures, the right part
+    /// opens the timer menu and shows the time once one is set.
     private var primaryButton: some View {
-        Button {
-            options.onToolbarAction?(.confirm)
-        } label: {
-            Text(options.selectedTool == .recording ? strings.recordButton : strings.captureButton)
-                .font(.system(size: 14, weight: .semibold))
-                .lineLimit(1)
-                .foregroundStyle(.white)
-                .padding(.horizontal, 16)
-                .frame(height: 36)
-                .background(
-                    // The flat, bright blue of Command-Shift-5's Capture button
-                    // (measured from the system toolbar), a touch lighter under
-                    // the pointer.
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color(.sRGB, red: 0, green: 0x99 / 255.0, blue: 0xFC / 255.0))
-                        .brightness(hovered == "primary" ? 0.06 : 0))
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        let timerOpen = options.showsOptions && options.optionsShowsTimer
+        return HStack(spacing: 0) {
+            Button {
+                options.onToolbarAction?(.confirm)
+            } label: {
+                Text(options.selectedTool == .recording ? strings.recordButton : strings.captureButton)
+                    .font(.system(size: 14, weight: .semibold))
+                    .lineLimit(1)
+                    .padding(.horizontal, 16)
+                    .frame(height: 36)
+                    .background(Color.white.opacity(hovered == "primary" ? 0.08 : 0))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovered = $0 ? "primary" : (hovered == "primary" ? nil : hovered) }
+            .help("Return")
+            if options.selectedTool.offersTimer {
+                Rectangle()
+                    .fill(Color.white.opacity(0.35))
+                    .frame(width: 1, height: 20)
+                Button {
+                    options.optionsShowsTimer = true
+                    options.showsOptions = !timerOpen
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "timer")
+                            .font(.system(size: 14, weight: .semibold))
+                        if timerSeconds > 0 {
+                            Text("\(timerSeconds)s")
+                                .font(.system(size: 14, weight: .semibold))
+                                .monospacedDigit()
+                        }
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                    }
+                    .padding(.leading, 9)
+                    .padding(.trailing, 10)
+                    .frame(height: 36)
+                    .background(Color.white.opacity(timerOpen ? 0.2 : hovered == "timer" ? 0.08 : 0))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hovered = $0 ? "timer" : (hovered == "timer" ? nil : hovered) }
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxX } action: {
+                    options.timerButtonMaxX = $0
+                }
+                .help(strings.timerLabel)
+                .accessibilityLabel(strings.timerLabel)
+            }
         }
-        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        // The flat, bright blue of Command-Shift-5's Capture button.
+        .background(Self.blue, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .padding(.leading, 4)
-        .onHover { hovered = $0 ? "primary" : (hovered == "primary" ? nil : hovered) }
-        .help("Return")
     }
 }
 
@@ -204,6 +253,25 @@ struct CaptureOptionsCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if options.optionsShowsTimer {
+                timerSections
+            } else {
+                optionsSections
+            }
+        }
+        .padding(6)
+        .frame(width: options.optionsShowsTimer ? 150 : 270, alignment: .leading)
+        .background(CaptureChromeBackdrop(
+            material: .regularMaterial,
+            shape: RoundedRectangle(cornerRadius: 10, style: .continuous)))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var optionsSections: some View {
             if tool == .screenshot || tool == .scrolling || tool == .recording {
                 section(recorderStrings.folderLabel) {
                     row(id: "folder-clipboard-only", title: strings.clipboardOnlyChoice, checked: clipboardOnly) {
@@ -220,39 +288,6 @@ struct CaptureOptionsCard: View {
                             } else {
                                 screenshotFolder = choice.storedValue
                             }
-                        }
-                    }
-                }
-            }
-            // The recorder's countdown runs after Record, as on macOS. The
-            // screenshot timer runs after the pick, so choosing one here only
-            // sets it; a scrolling capture's runs before this surface opens,
-            // so that one starts the capture over through the countdown.
-            if tool == .screenshot || tool == .scrolling {
-                section(strings.timerLabel) {
-                    ForEach(ScreenshotSupport.allowedDelays, id: \.self) { seconds in
-                        row(id: "delay-\(seconds)",
-                            title: seconds == 0
-                                ? strings.timerNone
-                                : String(format: recorderStrings.countdownSecondsFormat, seconds),
-                            checked: ScreenshotSupport.sanitizedDelay(screenshotDelay) == seconds) {
-                            screenshotDelay = seconds
-                            if seconds > 0, tool == .scrolling {
-                                ScreenCaptureService.shared.restartThroughDelay()
-                            }
-                        }
-                    }
-                }
-            }
-            if tool == .recording {
-                section(strings.timerLabel) {
-                    ForEach(ScreenshotSupport.allowedDelays, id: \.self) { seconds in
-                        row(id: "timer-\(seconds)",
-                            title: seconds == 0
-                                ? strings.timerNone
-                                : String(format: recorderStrings.countdownSecondsFormat, seconds),
-                            checked: timer == seconds) {
-                            recorderCountdown = seconds
                         }
                     }
                 }
@@ -305,17 +340,42 @@ struct CaptureOptionsCard: View {
                     }
                 }
             }
-        }
-        .padding(6)
-        .frame(width: 270, alignment: .leading)
-        .background(CaptureChromeBackdrop(
-            material: .regularMaterial,
-            shape: RoundedRectangle(cornerRadius: 10, style: .continuous)))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-        }
-        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var timerSections: some View {
+            // The recorder's countdown runs after Record, as on macOS. The
+            // screenshot timer runs after the pick, so choosing one here only
+            // sets it; a scrolling capture's runs before this surface opens,
+            // so that one starts the capture over through the countdown.
+            if tool == .screenshot || tool == .scrolling {
+                section(strings.timerLabel) {
+                    ForEach(ScreenshotSupport.allowedDelays, id: \.self) { seconds in
+                        row(id: "delay-\(seconds)",
+                            title: seconds == 0
+                                ? strings.timerNone
+                                : "\(seconds)s",
+                            checked: ScreenshotSupport.sanitizedDelay(screenshotDelay) == seconds) {
+                            screenshotDelay = seconds
+                            if seconds > 0, tool == .scrolling {
+                                ScreenCaptureService.shared.restartThroughDelay()
+                            }
+                        }
+                    }
+                }
+            }
+            if tool == .recording {
+                section(strings.timerLabel) {
+                    ForEach(ScreenshotSupport.allowedDelays, id: \.self) { seconds in
+                        row(id: "timer-\(seconds)",
+                            title: seconds == 0
+                                ? strings.timerNone
+                                : "\(seconds)s",
+                            checked: timer == seconds) {
+                            recorderCountdown = seconds
+                        }
+                    }
+                }
+            }
     }
 
     private var storedFolder: String { tool == .recording ? recorderFolder : screenshotFolder }

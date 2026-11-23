@@ -165,6 +165,9 @@ extension ScreenCaptureTool {
     /// menu.
     var offersOptions: Bool { self != .color }
 
+    /// The toolbar's Timer button: the tools that wait before they capture.
+    var offersTimer: Bool { self == .screenshot || self == .scrolling || self == .recording }
+
     var rememberedTargetKey: String? {
         switch self {
         case .screenshot: return DefaultsKey.screenCaptureTarget

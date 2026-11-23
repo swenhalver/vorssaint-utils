@@ -1608,7 +1608,9 @@ private final class ScreenshotOverlayView: NSView {
         if let toolbarHost, let optionsHost {
             addSubview(toolbarHost)
             addSubview(optionsHost)
-            optionsObservation = screenCaptureOptions?.$showsOptions
+            optionsObservation = screenCaptureOptions.map {
+                $0.$showsOptions.map { _ in () }.merge(with: $0.$optionsShowsTimer.map { _ in () })
+            }?
                 .receive(on: RunLoop.main)
                 .sink { [weak self] _ in
                     self?.refreshGuideVisibility()
@@ -1718,7 +1720,19 @@ private final class ScreenshotOverlayView: NSView {
         let size = optionsHost.fittingSize
         let toolbar = toolbarHost.frame
         let margin = ScreenshotSupport.captureToolbarMargin
-        var x = toolbar.maxX - size.width - 70
+        // Under the button that opened it, as a menu opens under its title.
+        // The buttons report their place in the panel, which this view fills.
+        // The timer segment ends the Capture button, so its menu lines up
+        // with the segment's right edge; Options opens from its left edge.
+        let panelX = { (value: CGFloat) in self.convert(NSPoint(x: value, y: 0), from: nil).x }
+        var x: CGFloat
+        if screenCaptureOptions?.optionsShowsTimer == true, let maxX = screenCaptureOptions?.timerButtonMaxX {
+            x = panelX(maxX) - size.width
+        } else if let minX = screenCaptureOptions?.optionsButtonMinX {
+            x = panelX(minX)
+        } else {
+            x = toolbar.maxX - size.width - 70
+        }
         x = min(max(x, bounds.minX + margin), bounds.maxX - size.width - margin)
         var y = toolbar.minY - size.height - 8
         if y < bounds.minY + margin { y = toolbar.maxY + 8 }
