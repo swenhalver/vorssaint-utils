@@ -219,8 +219,14 @@ final class NotchService: ObservableObject {
     private var inside = false
     private var hoverEmphasized = false
     private var activitySelection = NotchActivitySelection()
-    /// Set by the picker's Hide. See `toggleIslandHidden()`.
-    private(set) var islandHidden = false
+    /// Set by the picker's Hide. See `toggleIslandHidden()`. Saved, so a
+    /// hidden island stays hidden after the app relaunches.
+    private(set) var islandHidden = UserDefaults.standard.bool(forKey: DefaultsKey.notchIslandHidden) {
+        didSet {
+            guard islandHidden != oldValue else { return }
+            UserDefaults.standard.set(islandHidden, forKey: DefaultsKey.notchIslandHidden)
+        }
+    }
     private var activityPickerMenuOpen = false
     private var hoverState = NotchHoverState()
     private var openedByHover = false
