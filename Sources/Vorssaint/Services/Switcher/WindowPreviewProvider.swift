@@ -466,6 +466,10 @@ final class WindowPreviewProvider {
                   !Self.captureIsPaused(excludedAppsKey: excludedAppsKey)
             else { return }
             self.pendingWarmPid = nil
+            // An app in full screen (a video, a presentation, a game) gets no
+            // background capture: it would light the screen-recording
+            // indicator over it. The switcher still captures when opened.
+            guard NotchAppFullscreen.coveredDisplays().isEmpty else { return }
             warmTask?.cancel()
             // Taken here, on the main queue, before the task starts.
             let snapshot = WindowEnumerator.snapshot()
