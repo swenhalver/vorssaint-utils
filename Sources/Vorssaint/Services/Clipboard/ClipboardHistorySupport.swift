@@ -1193,7 +1193,28 @@ enum ClipboardHistorySensitiveText {
 }
 
 enum ClipboardHistoryImageSupport {
+    /// Whether Markup is offered: a stored image, or one copied image file
+    /// (a capture copied as a file lands in history that way).
+    static func canEdit(_ entry: ClipboardHistoryEntry) -> Bool {
+        switch entry.kind {
+        case .image: return entry.imageFile?.isEmpty == false
+        case .files: return editableFilePath(of: entry) != nil
+        default: return false
+        }
+    }
+
+    /// The one absolute image path a files entry holds.
+    private static func editableFilePath(of entry: ClipboardHistoryEntry) -> String? {
+        guard entry.kind == .files, entry.filePaths.count == 1, let path = entry.filePaths.first,
+              path.hasPrefix("/"), isImageFileName(path) else { return nil }
+        return path
+    }
+
     static func editorImage(for entry: ClipboardHistoryEntry, directory: URL) -> NSImage? {
+        if let path = editableFilePath(of: entry) {
+            guard FileManager.default.fileExists(atPath: path) else { return nil }
+            return NSImage(contentsOf: URL(fileURLWithPath: path))
+        }
         guard entry.kind == .image, let name = entry.imageFile,
               !name.isEmpty, (name as NSString).lastPathComponent == name
         else { return nil }
