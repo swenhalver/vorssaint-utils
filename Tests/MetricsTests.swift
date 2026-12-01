@@ -26,10 +26,14 @@ struct MetricsTests {
             ("clipboard", {
                 ClipboardFeatureTests.run(suite)
                 PastePlainTests.run(suite)
+                ThumbnailCacheTests.run(suite)
             }),
             ("pointer-input", {
                 PointerOnDisplayContract.run(suite)
                 PointerInputFeatureTests.run(suite)
+                EventTapLifetimeTests.run(suite)
+                EventTapInstallationTests.run(suite)
+                MouseNavigationTapTransitionContract.MouseNavigationService.transitionChecks(suite)
                 MouseSpacesGestureTapTests.run(suite)
                 SmoothScrollRoutingTests.run(suite)
                 KeyboardDebounceTapTests.run(suite)
@@ -141,6 +145,7 @@ struct MetricsTests {
             ("features", {
                 FeatureCatalogTests.run(suite)
                 MenuPanelSectionGateContract.run(suite)
+                StartupGatingTests.run(suite)
             }),
             ("shortcut-clearing", { ShortcutClearingTests.run(suite) }),
             ("utilities", {
@@ -188,6 +193,7 @@ struct MetricsTests {
             ("quit-protection", {
                 QuitProtectionHUD.progressChecks(suite)
                 QuitProtectionRoutingContract.QuitProtectionService.routingChecks(suite)
+                QuitProtectionRoutingContract.QuitProtectionService.tapRecoveryChecks(suite)
             }),
             ("scratchpad", { ScratchpadMarkTests.run { suite.expect($0, $1) } }),
             ("recording", {
@@ -216,6 +222,7 @@ struct MetricsTests {
                 CleanerScanFlowTests.run(suite)
                 CleanerLayoutTests.run(suite)
             }),
+            ("homebrew-filter", { PanelHomebrewFilterPickerTests.run(suite) }),
             ("uninstaller", {
                 HomebrewOwnershipTests.run(suite)
                 HomebrewOperationLogRetentionTests.run(suite)

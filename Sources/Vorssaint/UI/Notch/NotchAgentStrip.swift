@@ -160,12 +160,12 @@ struct NotchAgentRestingWing: View {
             if leading {
                 NotchAgentMark(provider: provider, size: 10, tint: custom)
             } else {
-                Text(AgentFormat.cost(snapshot.usage(.today).total.cost))
+                Text(AgentFormat.cost(snapshot, for: .today))
                     .font(.system(size: 9, weight: .medium))
                     .modifier(NotchOptionalForeground(color: custom))
                     .monospacedDigit()
                     .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                    .minimumScaleFactor(0.6)
             }
         }
     }

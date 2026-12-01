@@ -142,7 +142,8 @@ final class FeatureRuntime: ObservableObject {
     /// Replaces the installed set after the first-run picker. It uses the same
     /// availability layer as the hub, so unselected features disappear without
     /// losing any of their settings.
-    func replaceAvailable(with selected: Set<AppFeature>, enabling keys: [String] = []) {
+    func replaceAvailable(with selected: Set<AppFeature>, enabling keys: [String] = [],
+                          preservingEnableSettingsFor bulkAddedFeatures: Set<AppFeature> = []) {
         for key in keys {
             UserDefaults.standard.set(true, forKey: key)
         }
@@ -150,7 +151,7 @@ final class FeatureRuntime: ObservableObject {
         for feature in AppFeature.allCases
         where mayFlip(feature, to: selected.contains(feature)) {
             let joins = selected.contains(feature)
-            if joins {
+            if joins && !bulkAddedFeatures.contains(feature) {
                 feature.enableOnFirstInstall(in: .standard, savedValues: savedValues)
             }
             UserDefaults.standard.set(joins, forKey: feature.availabilityKey)
@@ -226,10 +227,12 @@ final class FeatureRuntime: ObservableObject {
     }
 
     /// One bump for Settings, and the Command Bar drops rows of features that
-    /// just left the hub so a pin cannot linger as a bare id.
+    /// just left the hub so a pin cannot linger as a bare id. A Command Bar
+    /// that is not installed has already dropped all of them in its own sync,
+    /// so it is not asked and its service is never built just to be told.
     private func finishAvailabilityChange() {
         revision += 1
-        CommandBarService.shared.noteHubChange()
+        if AppFeature.commandBar.isAvailable { CommandBarService.shared.noteHubChange() }
         if AppFeature.notch.isAvailable { NotchService.shared.syncWithPreferences() }
     }
 
@@ -406,7 +409,8 @@ final class FeatureRuntime: ObservableObject {
             let defaults = UserDefaults.standard
             let needsRecovery = defaults.bool(forKey: DefaultsKey.fanControlRecoveryNeeded)
             let hasRegisteredHelper = !(defaults.string(forKey: DefaultsKey.fanControlHelperVersion) ?? "").isEmpty
-            if needsRecovery || (!AppFeature.fanControl.isAvailable && hasRegisteredHelper) {
+            if needsRecovery || defaults.bool(forKey: DefaultsKey.fanControlUnregisterPending)
+                || (!AppFeature.fanControl.isAvailable && hasRegisteredHelper) {
                 FanControlService.shared.syncWithPreferences()
             }
         },
