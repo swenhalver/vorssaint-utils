@@ -77,17 +77,34 @@ enum CaptureToolbarTests {
         let home = "/Users/someone"
         let desktop = RecorderSupport.saveFolderChoices(stored: "", home: home)
         suite.expect(desktop.map(\.path) == ["/Users/someone/Desktop", "/Users/someone/Documents",
-                                              "/Users/someone/Movies"]
-                     && desktop.map(\.isSelected) == [true, false, false]
+                                              "/Users/someone/Downloads", "/Users/someone/Movies"]
+                     && desktop.map(\.isSelected) == [true, false, false, false]
                      && desktop[0].storedValue.isEmpty,
                      "with no folder chosen the Desktop is the one ticked, stored as the default")
         let documents = RecorderSupport.saveFolderChoices(stored: "/Users/someone/Documents/", home: home)
-        suite.expect(documents.count == 3 && documents[1].isSelected,
+        suite.expect(documents.count == 4 && documents[1].isSelected,
                      "a standard folder is ticked rather than listed twice")
         let custom = RecorderSupport.saveFolderChoices(stored: "/Volumes/Clips", home: home)
-        suite.expect(custom.count == 4 && custom[3].isSelected && custom[3].storedValue == "/Volumes/Clips"
+        suite.expect(custom.count == 5 && custom[4].isSelected && custom[4].storedValue == "/Volumes/Clips"
                      && !custom[0].isSelected,
                      "a folder picked in Settings stays offered and ticked")
+
+        let added = RecorderSupport.addingSaveLocation("/Volumes/Clips/", to: "", home: home)
+        let both = RecorderSupport.addingSaveLocation("/Users/someone/Work", to: added, home: home)
+        suite.expect(RecorderSupport.savedLocations(both) == ["/Volumes/Clips", "/Users/someone/Work"]
+                     && RecorderSupport.addingSaveLocation("/Volumes/Clips", to: both, home: home) == both
+                     && RecorderSupport.addingSaveLocation("/Users/someone/Downloads", to: both, home: home) == both,
+                     "a location is added once, and a standard folder is never added")
+        let listed = RecorderSupport.saveFolderChoices(
+            stored: "/Volumes/Clips", added: RecorderSupport.savedLocations(both), home: home)
+        suite.expect(listed.count == 6 && listed.filter(\.isSelected).map(\.path) == ["/Volumes/Clips"],
+                     "added locations stay listed and the chosen one is ticked once")
+        suite.expect(RecorderSupport.removingSaveLocation("/Volumes/Clips", from: both) == "/Users/someone/Work",
+                     "removing a location leaves the others")
+        suite.expect(RecorderSupport.saveFolderChoices(stored: "", added: RecorderSupport.savedLocations(both), home: home)
+                        .map(\.storedValue) == ["", "/Users/someone/Documents", "/Users/someone/Downloads",
+                                                "/Users/someone/Movies", "/Volumes/Clips", "/Users/someone/Work"],
+                     "every listed folder stores its own path, the Desktop its default")
 
         // MARK: Toolbar modes
 
@@ -217,7 +234,7 @@ enum CaptureToolbarTests {
         for language in AppLanguage.allCases {
             let strings = FeatureStrings.captureToolbar(language)
             let values = Mirror(reflecting: strings).children.compactMap { $0.value as? String }
-            suite.expect(values.count == 22 && values.allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty },
+            suite.expect(values.count == 24 && values.allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty },
                          "\(language.rawValue): every toolbar string is translated")
             suite.expect(values.allSatisfy { !$0.contains("\u{2014}") && !$0.contains("...") },
                          "\(language.rawValue): toolbar strings follow the punctuation rules")

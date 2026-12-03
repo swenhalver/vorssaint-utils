@@ -729,6 +729,8 @@ enum DefaultsKey {
     static let screenshotFreeze = "screenshotFreeze"
     static let screenshotHideVorssaintWindows = "screenshotHideVorssaintWindows"
     static let screenshotSaveFolder = "screenshotSaveFolder"
+    /// Folders added with the capture toolbar's Add location, one path a line.
+    static let captureSaveLocations = "captureSaveLocations"
     static let screenshotSaveSubfolder = "screenshotSaveSubfolder"
     static let screenshotFileNamePattern = "screenshotFileNamePattern"
     static let screenshotFileNumberStart = "screenshotFileNumberStart"
@@ -2017,6 +2019,7 @@ enum Defaults {
         DefaultsKey.screenshotFreeze: true,
         DefaultsKey.screenshotHideVorssaintWindows: true,
         DefaultsKey.screenshotSaveFolder: "",
+        DefaultsKey.captureSaveLocations: "",
         DefaultsKey.screenshotSaveSubfolder: "",
         DefaultsKey.screenshotFileNamePattern: "",
         DefaultsKey.screenshotFileNumberStart: 1,

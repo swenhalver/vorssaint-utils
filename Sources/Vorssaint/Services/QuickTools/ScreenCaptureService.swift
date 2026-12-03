@@ -14,6 +14,8 @@ enum CaptureToolbarAction {
     /// Take the current area, window or screen and copy its text, the way
     /// Markup opens it as a picture.
     case text
+    /// Pick a folder to add to the Options menu's save locations.
+    case addLocation
     case close
 }
 

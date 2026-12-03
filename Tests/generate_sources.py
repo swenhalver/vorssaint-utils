@@ -2631,7 +2631,7 @@ def main():
           + "var captureTarget = ScreenCaptureTarget.portion\n"
           + 'func confirmWindowFromKeyboard() { actions.append("window") }\n'
           + "enum Outcome { case cancelled }\nvar screenCaptureOptions: Options? = Options()\n"
-          + "var keyMonitor: Any?\nvar globalKeyMonitor: Any?\nvar spaceIsDown = false\n"
+          + "var keyMonitor: Any?\nvar globalKeyMonitor: Any?\nvar locationPanel: Bool?\nvar spaceIsDown = false\n"
           + "var acceptsWindowClick = true\nvar loupeAcceptsKeyboardActions = false\n"
           + "var actions: [String] = []\nvar draggingPanel: ScreenshotOverlayPanel?\n"
           + "var isPickingColor = false\nvar acceptsCaptureInput = true\n"

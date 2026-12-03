@@ -745,24 +745,46 @@ enum RecorderSupport {
     }
 
     /// The folders the chooser's options offer, the way the system's own
-    /// recorder lists them: Desktop, Documents and Movies, plus the folder
-    /// picked in Settings when it is somewhere else. A stored path that is one
-    /// of the standard folders selects that folder instead of adding a twin.
-    static func saveFolderChoices(stored: String, home: String) -> [SaveFolderChoice] {
-        let standard = ["Desktop", "Documents", "Movies"].map {
-            (home as NSString).appendingPathComponent($0)
-        }
-        let expanded = stored.isEmpty ? "" : (stored as NSString).expandingTildeInPath
-        let normalized = expanded.isEmpty ? standard[0] : (expanded as NSString).standardizingPath
-        var choices = standard.enumerated().map { index, path in
-            SaveFolderChoice(storedValue: index == 0 ? "" : path,
+    /// recorder lists them: Desktop, Documents, Downloads and Movies, then the
+    /// ones added with Add location, plus the folder picked in Settings when
+    /// it is none of those. A path already listed is never listed twice.
+    static func saveFolderChoices(stored: String, added: [String] = [], home: String) -> [SaveFolderChoice] {
+        let standard = standardSaveFolders(home: home)
+        let selected = stored.isEmpty ? standard[0] : normalizedFolder(stored)
+        var paths = standard
+        for path in added.map(normalizedFolder) + [selected] where !paths.contains(path) { paths.append(path) }
+        return paths.map { path in
+            SaveFolderChoice(storedValue: path == standard[0] ? ""
+                                 : path == selected && !standard.contains(path) ? stored : path,
                              path: path,
-                             isSelected: normalized == path)
+                             isSelected: path == selected)
         }
-        if !standard.contains(normalized) {
-            choices.append(SaveFolderChoice(storedValue: stored, path: normalized, isSelected: true))
-        }
-        return choices
+    }
+
+    private static func standardSaveFolders(home: String) -> [String] {
+        ["Desktop", "Documents", "Downloads", "Movies"].map { (home as NSString).appendingPathComponent($0) }
+    }
+
+    private static func normalizedFolder(_ path: String) -> String {
+        ((path as NSString).expandingTildeInPath as NSString).standardizingPath
+    }
+
+    /// The added folders, kept one path a line.
+    static func savedLocations(_ stored: String) -> [String] {
+        stored.split(separator: "\n").map(String.init)
+    }
+
+    /// A folder is added once, and a standard one is already offered.
+    static func addingSaveLocation(_ path: String, to stored: String, home: String) -> String {
+        let path = normalizedFolder(path)
+        let locations = savedLocations(stored)
+        guard !path.contains("\n"), !locations.contains(path), !standardSaveFolders(home: home).contains(path),
+              !isClipboardOnly(path) else { return stored }
+        return (locations + [path]).joined(separator: "\n")
+    }
+
+    static func removingSaveLocation(_ path: String, from stored: String) -> String {
+        savedLocations(stored).filter { $0 != path }.joined(separator: "\n")
     }
 
     /// "Clipboard only": captures still need a file to paste as one, so they

@@ -232,6 +232,7 @@ struct CaptureOptionsCard: View {
 
     @AppStorage(DefaultsKey.screenshotSaveFolder) private var screenshotFolder = ""
     @AppStorage(DefaultsKey.recorderSaveFolder) private var recorderFolder = ""
+    @AppStorage(DefaultsKey.captureSaveLocations) private var addedLocations = ""
     @AppStorage(DefaultsKey.recorderCountdown) private var recorderCountdown = 3
     @AppStorage(DefaultsKey.screenshotDelay) private var screenshotDelay = 0
     @AppStorage(DefaultsKey.screenshotPreviewEnabled) private var screenshotThumbnail = true
@@ -282,13 +283,18 @@ struct CaptureOptionsCard: View {
                     ForEach(folderChoices, id: \.path) { choice in
                         row(id: "folder-\(choice.path)",
                             title: FileManager.default.displayName(atPath: choice.path),
-                            checked: choice.isSelected) {
+                            checked: choice.isSelected,
+                            onRemove: isAdded(choice.path) ? { removeLocation(choice.path) } : nil) {
                             if tool == .recording {
                                 recorderFolder = choice.storedValue
                             } else {
                                 screenshotFolder = choice.storedValue
                             }
                         }
+                        .help(choice.path)
+                    }
+                    row(id: "folder-add", title: strings.addLocationButton + "…", checked: false, symbol: "plus") {
+                        options.onToolbarAction?(.addLocation)
                     }
                 }
             }
@@ -386,11 +392,26 @@ struct CaptureOptionsCard: View {
     /// only the Clipboard only row is checked.
     private var folderChoices: [RecorderSupport.SaveFolderChoice] {
         let choices = RecorderSupport.saveFolderChoices(
-            stored: storedFolder, home: FileManager.default.homeDirectoryForCurrentUser.path)
+            stored: storedFolder,
+            // A folder on a drive that is not connected comes back with it.
+            added: RecorderSupport.savedLocations(addedLocations)
+                .filter { FileManager.default.fileExists(atPath: $0) },
+            home: FileManager.default.homeDirectoryForCurrentUser.path)
         guard clipboardOnly else { return choices }
         return choices
             .filter { !RecorderSupport.isClipboardOnly($0.path) }
             .map { RecorderSupport.SaveFolderChoice(storedValue: $0.storedValue, path: $0.path, isSelected: false) }
+    }
+
+    private func isAdded(_ path: String) -> Bool {
+        RecorderSupport.savedLocations(addedLocations).contains(path)
+    }
+
+    /// Whatever saved to a removed folder goes back to the Desktop.
+    private func removeLocation(_ path: String) {
+        addedLocations = RecorderSupport.removingSaveLocation(path, from: addedLocations)
+        if (screenshotFolder as NSString).standardizingPath == path { screenshotFolder = "" }
+        if (recorderFolder as NSString).standardizingPath == path { recorderFolder = "" }
     }
 
     private var timer: Int { ScreenshotSupport.sanitizedDelay(recorderCountdown) }
@@ -413,13 +434,13 @@ struct CaptureOptionsCard: View {
         }
     }
 
-    private func row(id: String, title: String, checked: Bool,
-                     action: @escaping () -> Void) -> some View {
+    private func row(id: String, title: String, checked: Bool, symbol: String = "checkmark",
+                     onRemove: (() -> Void)? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                Image(systemName: "checkmark")
+                Image(systemName: symbol)
                     .font(.system(size: 10, weight: .bold))
-                    .opacity(checked ? 1 : 0)
+                    .opacity(checked || symbol != "checkmark" ? 1 : 0)
                     .frame(width: 12)
                 Text(title)
                     .font(.system(size: 13))
@@ -428,14 +449,30 @@ struct CaptureOptionsCard: View {
                 Spacer(minLength: 0)
             }
             .foregroundStyle(hovered == id ? Color.white : Color.primary)
-            .padding(.horizontal, 8)
+            .padding(.leading, 8)
+            .padding(.trailing, onRemove == nil ? 8 : 26)
             .frame(height: 22)
             .background(hovered == id ? Color.accentColor : Color.clear,
                         in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovered = $0 ? id : (hovered == id ? nil : hovered) }
         .accessibilityAddTraits(checked ? .isSelected : [])
+        .overlay(alignment: .trailing) {
+            if let onRemove {
+                // A folder added here can be taken off the list again.
+                Button(action: onRemove) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(hovered == id ? Color.white : Color.secondary)
+                        .frame(width: 26, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(strings.removeLocationButton)
+                .accessibilityLabel(strings.removeLocationButton + ": " + title)
+            }
+        }
+        .onHover { hovered = $0 ? id : (hovered == id ? nil : hovered) }
     }
 }

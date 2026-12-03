@@ -93,6 +93,8 @@ final class ScreenshotSelectionController {
     }
     fileprivate let requiresDraggedRegion: Bool
     private var finished = false
+    /// The folder picker Add location opened, while it is up.
+    private var locationPanel: NSOpenPanel?
     /// Built by `prepare()` and waiting to be shown.
     private var prepared = false
     private var began = false
@@ -620,8 +622,54 @@ final class ScreenshotSelectionController {
         return last.viewRect
     }
 
+    /// Add location. The surface sits above every window, the folder picker
+    /// included, so it steps aside while one is chosen and comes back as it
+    /// was, with the same area and mode.
+    private func addSaveLocation() {
+        guard locationPanel == nil, !finished, acceptsCaptureInput,
+              let tool = screenCaptureOptions?.selectedTool else { return }
+        let picker = NSOpenPanel()
+        picker.canChooseFiles = false
+        picker.canChooseDirectories = true
+        picker.canCreateDirectories = true
+        picker.allowsMultipleSelection = false
+        picker.prompt = FeatureStrings.captureToolbar(L10n.shared.language).addLocationButton
+        locationPanel = picker
+        let previousApp = NSWorkspace.shared.frontmostApplication
+        let ignoredMouse = panels.map(\.ignoresMouseEvents)
+        retirePanels()
+        BackgroundCursor.setAllowed(false)
+        NSCursor.arrow.set()
+        NSApp.activate(ignoringOtherApps: true)
+        picker.begin { [weak self] response in
+            if response == .OK, let path = picker.url?.path {
+                let defaults = UserDefaults.standard
+                defaults.set(RecorderSupport.addingSaveLocation(
+                    path, to: defaults.string(forKey: DefaultsKey.captureSaveLocations) ?? "",
+                    home: FileManager.default.homeDirectoryForCurrentUser.path),
+                    forKey: DefaultsKey.captureSaveLocations)
+                defaults.set(path, forKey: tool == .recording ? DefaultsKey.recorderSaveFolder
+                                                              : DefaultsKey.screenshotSaveFolder)
+            }
+            if let previousApp, previousApp != .current { previousApp.activate() }
+            guard let self else { return }
+            self.locationPanel = nil
+            guard !self.finished else { return }
+            for (panel, ignored) in zip(self.panels, ignoredMouse) {
+                panel.ignoresMouseEvents = ignored
+                panel.orderFrontRegardless()
+                panel.overlayView.refreshForPresentation()
+            }
+            self.keyPanelUnderMouse()?.makeKey()
+            BackgroundCursor.setAllowed(true)
+        }
+    }
+
     private func performToolbarAction(_ action: CaptureToolbarAction) {
         switch action {
+        case .addLocation:
+            // After the click that asked for it has been handled.
+            DispatchQueue.main.async { [weak self] in self?.addSaveLocation() }
         case .close:
             finish(.cancelled)
         case .confirm:
@@ -741,7 +789,8 @@ final class ScreenshotSelectionController {
             return nil
         }
         globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == UInt16(kVK_Escape) else { return }
+            // Escape in the folder picker closes only the picker.
+            guard event.keyCode == UInt16(kVK_Escape), self?.locationPanel == nil else { return }
             self?.finish(.cancelled)
         }
     }
@@ -1165,8 +1214,9 @@ final class ScreenshotSelectionController {
 
     /// A panel takes every press until its window is really gone, and AppKit
     /// fades it out after `orderOut`, so a quick click or the first scroll
-    /// after a capture landed on the leaving panel. A session never shows its
-    /// panels again, so they let go of the mouse first. Set alone, the flag
+    /// after a capture landed on the leaving panel. A session shows its
+    /// panels again only after Add location, which gives the mouse back, so
+    /// they let go of it first. Set alone, the flag
     /// reaches the window server only with the next commit, too late for a
     /// panel already fading, so the flush sends it before the panels leave.
     private func retirePanels() {
@@ -1190,6 +1240,7 @@ final class ScreenshotSelectionController {
     private func finish(_ outcome: Outcome) {
         guard !finished else { return }
         finished = true
+        locationPanel?.cancel(nil)
         Self.isSessionOnScreen = false
         if Self.activeSession === self { Self.activeSession = nil }
         screenCaptureOptions?.onSelectionChange = nil
