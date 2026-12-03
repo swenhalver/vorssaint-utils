@@ -124,6 +124,7 @@ enum NotchMusicVisibilityTests {
         var expandedSize: CGSize { geometry.expanded }
         var capsuleSurfaceSize: CGSize? { nil }
         var namedMusicWings: NotchNoticeWings?
+        var dropWings: NotchNoticeWings { geometry.dropWings(hintWidth: 100) }
         var musicStripHeldSong: NotchPlaybackContext?
         var showsCopies = false
         var captureControlsLayout: NotchCaptureControlsLayout {
@@ -411,6 +412,24 @@ enum NotchMusicVisibilityTests {
                "a device notice widens the actual presentation toward its longer name")
         service.notice = nil
         suite.expect(service.surfaceShift == 0, "the island returns to the camera's centre once the notice ends")
+        service.dragPlaceholder = true
+        for hint: CGFloat in [60, 100, 220] {
+            for layout in [NotchSize.compact, .custom] {
+                let geometry = NotchGeometry(screen: service.geometry.screen, safeAreaTop: 32, cameraWidth: 180, layout: layout)
+                let wings = geometry.dropWings(hintWidth: hint)
+                suite.expect(wings.leading == 0 && wings.trailing > 0
+                             && wings.trailing <= (geometry.expandedWidth - geometry.cameraWidth) / 2,
+                             "the drop area runs right of the camera, within the open island")
+            }
+        }
+        var dropGeometry = service.geometry
+        dropGeometry.surfaceShift = service.surfaceShift
+        let dropFrame = dropGeometry.frame(for: service.surfaceSize)
+        suite.expect(dropFrame.height == service.geometry.stripHeight
+                     && abs(dropFrame.minX - (service.geometry.screen.midX - service.geometry.cameraWidth / 2)) < 0.001
+                     && dropFrame.maxX > service.geometry.screen.midX + service.geometry.cameraWidth / 2,
+                     "a dragged file's drop area starts at the camera, runs right and never hangs below it")
+        service.dragPlaceholder = false
         suite.expect(service.surfaceSize == service.compactActivityGeometry.compactActivitySize,
                "dismissing a device notice restores the underlying activity's width")
         service.hasKeepAwakeActivity = true

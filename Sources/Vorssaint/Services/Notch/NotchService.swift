@@ -1014,7 +1014,7 @@ final class NotchService: ObservableObject {
         // The Command Bar keeps the island black, as its drop is: it changes
         // height with every keystroke, and the glass is drawn a frame behind
         // the shape, which showed rows outside it for that frame.
-        (expanded && !showingCommandBar) || peeking || dragPlaceholder || noticeExpanded
+        (expanded && !showingCommandBar) || peeking || (dragPlaceholder && geometry.floats) || noticeExpanded
             || (captureControls != nil && !captureControlsCollapsed)
     }
 
@@ -1036,7 +1036,11 @@ final class NotchService: ObservableObject {
             return captureControlsLayout.size
         }
         if expanded { return showingCommandBar ? commandBarSurfaceSize : expandedSize }
-        if dragPlaceholder { return CGSize(width: geometry.peek.width, height: geometry.safeContentTop + 66) }
+        if dragPlaceholder {
+            // A capsule has no camera to stand beside, so its drop area stays below.
+            return geometry.floats ? CGSize(width: geometry.peek.width, height: geometry.safeContentTop + 66)
+                : geometry.noticeSize(wings: dropWings)
+        }
         if let notice {
             guard noticeExpanded else { return geometry.noticeSize(wings: notice.wings(in: geometry)) }
             return geometry.notificationPreviewSize(
@@ -1060,12 +1064,20 @@ final class NotchService: ObservableObject {
     }
 
     /// How far the island's centre sits right of the camera's. Only a closed
-    /// notice beside a camera, or the music strip naming its song, reaches
-    /// further toward its wider side. A capsule runs its strips end to end.
+    /// notice beside a camera, the drop area, or the music strip naming its
+    /// song, reaches further toward its wider side. A capsule runs its strips end to end.
     var surfaceShift: CGFloat {
-        guard !geometry.floats, !fullscreenCompact, captureControls == nil, !expanded, !dragPlaceholder else { return 0 }
+        guard !geometry.floats, !fullscreenCompact, captureControls == nil, !expanded else { return 0 }
+        if dragPlaceholder { return geometry.noticeShift(dropWings) }
         if let notice { return noticeExpanded ? 0 : geometry.noticeShift(notice.wings(in: geometry)) }
         return namedMusicWings.map { ($0.trailing - $0.leading) / 2 } ?? 0
+    }
+
+    /// The drop area beside the camera, measured with its hint's font.
+    var dropWings: NotchNoticeWings {
+        let hint = FeatureStrings.notch(L10n.shared.language).dropHint as NSString
+        return geometry.dropWings(hintWidth: hint.size(
+            withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width)
     }
 
     /// The open island around the Command Bar: the bar's width within the

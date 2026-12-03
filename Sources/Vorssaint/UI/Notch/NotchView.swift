@@ -78,6 +78,29 @@ struct NotchView: View {
         NotchShape.island(height: service.surfaceSize.height, geometry: service.geometry)
     }
 
+    private func dropHint(spacing: CGFloat, icon: CGFloat) -> some View {
+        HStack(spacing: spacing) {
+            if service.mascotOn {
+                // The companion stands by the hint and watches the file come.
+                NotchMascotView(look: NotchMascotSupport.look(), size: icon, followsDrag: true)
+                    .frame(width: icon, height: icon)
+                    .accessibilityHidden(true)
+            } else {
+                Image(systemName: "tray.and.arrow.down")
+                    .frame(width: icon)
+                    .accessibilityHidden(true)
+                    .notchThemed()
+            }
+            Text(text.dropHint).notchThemed()
+        }
+    }
+
+    private func dropOutline(cornerRadius: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .strokeBorder(.white.opacity(0.24), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+            .allowsHitTesting(false)
+    }
+
     @ViewBuilder private var surface: some View {
         if service.fullscreenCompact {
             Color.clear.accessibilityHidden(true)
@@ -105,29 +128,30 @@ struct NotchView: View {
                 expanded
             }
         } else if service.dragPlaceholder {
-            Group {
-                if service.mascotOn {
-                    // The companion stands by the hint and watches the file come.
-                    HStack(spacing: 8) {
-                        NotchMascotView(look: NotchMascotSupport.look(), size: 20, followsDrag: true)
-                            .frame(width: 20, height: 20)
-                            .accessibilityHidden(true)
-                        Text(text.dropHint).notchThemed()
-                    }
-                } else {
-                    Label(text.dropHint, systemImage: "tray.and.arrow.down").notchThemed()
+            if floats {
+                dropHint(spacing: 8, icon: 20)
+                    .font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .overlay { dropOutline(cornerRadius: 16) }
+                    .padding(.horizontal, 18)
+                    .padding(.top, service.geometry.safeContentTop)
+            } else {
+                // One strip to the right of the camera, so nothing hangs below it.
+                let wings = service.dropWings
+                HStack(spacing: 0) {
+                    Color.clear.frame(width: wings.leading + service.geometry.noticeCameraGap)
+                    dropHint(spacing: 6, icon: 16)
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(.white)
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .padding(.horizontal, 10)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay { dropOutline(cornerRadius: 9) }
+                        .padding(.leading, 6).padding(.trailing, 14).padding(.vertical, 4)
+                        .frame(width: wings.trailing)
                 }
+                .frame(height: service.geometry.stripHeight)
+                .offset(x: service.geometry.noticeShift(wings))
             }
-                .font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
-                .frame(maxWidth: .infinity, minHeight: 52)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(.white.opacity(0.24),
-                                      style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
-                        .allowsHitTesting(false)
-                }
-                .padding(.horizontal, 18)
-                .padding(.top, service.geometry.safeContentTop)
         } else if let notice = service.stripNotice {
             if service.noticeExpanded, let content = notice.notification {
                 NotchNotificationPreviewView(notice: notice, content: content, service: service)

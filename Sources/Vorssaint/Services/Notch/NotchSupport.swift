@@ -260,6 +260,8 @@ struct NotchBand: Equatable {
 /// Shared measurements keep the window's content budget and its SwiftUI
 /// layout in agreement, including small screens and custom sizes.
 enum NotchLayout {
+    /// Around the drop hint beside a camera: its icon, gap, and insets, with a little slack.
+    static let dropHintChrome: CGFloat = 68
     static let shoulder: CGFloat = 14
     static let horizontalInset: CGFloat = 28
     static let headerHeight: CGFloat = 36
@@ -2714,6 +2716,14 @@ struct NotchGeometry: Equatable {
     func noticeShift(_ preferred: NotchNoticeWings) -> CGFloat {
         let wings = noticeWings(preferred)
         return (wings.trailing - wings.leading) / 2
+    }
+
+    /// The drop area for a dragged file: one strip running right from the
+    /// camera, as wide as its hint. It stays inside the open island's width,
+    /// so a file held over it is still over the island once it opens.
+    func dropWings(hintWidth: CGFloat) -> NotchNoticeWings {
+        let room = max(0, (expandedWidth - cameraWidth) / 2)
+        return noticeWings(NotchNoticeWings(leading: 0, trailing: min(room, ceil(hintWidth) + NotchLayout.dropHintChrome)))
     }
     /// A held notification opens as a card about as wide as a native banner,
     /// never wider than the island itself.
