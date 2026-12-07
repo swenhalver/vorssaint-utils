@@ -6,8 +6,8 @@ import SwiftUI
 
 /// The capture toolbar, laid out like the one macOS opens with
 /// Command-Shift-5: close, the three capture modes and scrolling capture,
-/// the two record modes, then Vorssaint's own text and color tools, Options,
-/// Markup and the button that takes the shot. Dragging its background moves it; the overlay keeps
+/// the two record modes, the color picker, then Options, the one-click text
+/// and QR buttons, Markup and the button that takes the shot. Dragging its background moves it; the overlay keeps
 /// it on the display and remembers where it was left.
 struct CaptureToolbarView: View {
     @ObservedObject var options: ScreenCaptureSelectionOptions
@@ -50,6 +50,14 @@ struct CaptureToolbarView: View {
                 iconButton(id: "text", symbol: CaptureToolbarMode.text.systemImageName,
                            help: title(of: .text), selected: options.mode == .text, tint: .primary) {
                     options.onToolbarAction?(.text)
+                }
+            }
+            if options.mode.offersMarkup, options.availableTools.contains(.qr) {
+                // One click: scan the area, window or screen for QR codes.
+                // Lit while the QR shortcut opened the toolbar in that mode.
+                iconButton(id: "qr", symbol: CaptureToolbarMode.qr.systemImageName,
+                           help: title(of: .qr), selected: options.mode == .qr, tint: .primary) {
+                    options.onToolbarAction?(.qr)
                 }
             }
             if options.mode.offersMarkup, options.availableTools.contains(.screenshot) {

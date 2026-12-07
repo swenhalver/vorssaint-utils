@@ -14,6 +14,9 @@ enum CaptureToolbarAction {
     /// Take the current area, window or screen and copy its text, the way
     /// Markup opens it as a picture.
     case text
+    /// Take the current area, window or screen and read the QR codes in it,
+    /// the way the text button copies its text.
+    case qr
     /// Pick a folder to add to the Options menu's save locations.
     case addLocation
     case close
@@ -51,6 +54,8 @@ final class ScreenCaptureSelectionOptions: ObservableObject {
     var markupRequested = false
     /// Set by the text button the same way, read once when routed.
     var textRequested = false
+    /// Set by the QR button the same way, read once when routed.
+    var qrRequested = false
     var onSelectionChange: (() -> Void)?
     var onTargetChange: (() -> Void)?
     var onToolbarAction: ((CaptureToolbarAction) -> Void)?
@@ -430,14 +435,20 @@ final class ScreenCaptureService: ObservableObject {
             }
             let markup = options.markupRequested
             let text = options.textRequested
+            let qr = options.qrRequested
             options.markupRequested = false
             options.textRequested = false
+            options.qrRequested = false
             if markup, AppFeature.screenshot.isAvailable {
                 self.routePicture(outcome) { ScreenshotService.shared.receiveMarkupCapture($0) }
                 return
             }
             if text, AppFeature.screenOCR.isAvailable {
                 self.routePicture(outcome) { ScreenTextService.shared.receiveUnifiedCapture($0) }
+                return
+            }
+            if qr, ScreenCaptureTool.qr.feature.isAvailable {
+                self.routePicture(outcome) { ScreenTextService.shared.receiveQRCapture($0) }
                 return
             }
             self.route(outcome, selected: options.selectedTool,

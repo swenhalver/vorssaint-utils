@@ -686,6 +686,12 @@ final class ScreenshotSelectionController {
                 screenCaptureOptions?.textRequested = false
                 NSSound.beep()
             }
+        case .qr:
+            screenCaptureOptions?.qrRequested = true
+            if !confirmFromToolbar() {
+                screenCaptureOptions?.qrRequested = false
+                NSSound.beep()
+            }
         }
     }
 

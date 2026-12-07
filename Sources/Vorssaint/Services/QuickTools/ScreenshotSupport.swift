@@ -270,8 +270,9 @@ enum CaptureToolbarMode: String, CaseIterable {
             + (available.contains(.scrolling) ? [CaptureToolbarMode.captureScrolling] : [])
         let record = available.contains(.recording)
             ? [CaptureToolbarMode.recordScreen, .recordPortion] : []
-        // Text is a one-click button beside Markup, not a mode to switch to.
-        let extras = [CaptureToolbarMode.qr, .color].filter { available.contains($0.tool) }
+        // Text and QR are one-click buttons beside Markup, not modes to
+        // switch to.
+        let extras = [CaptureToolbarMode.color].filter { available.contains($0.tool) }
         return [capture, record, extras].filter { !$0.isEmpty }
     }
 
