@@ -110,9 +110,11 @@ enum CaptureToolbarTests {
 
         suite.expect(CaptureToolbarMode.groups(available: ScreenCaptureTool.allCases)
                         == [[.captureScreen, .captureWindow, .capturePortion, .captureScrolling],
-                            [.recordScreen, .recordPortion], [.color]],
-                     "the toolbar lists capture with scrolling, then record, then the color picker; "
-                        + "text and QR are buttons beside Markup")
+                            [.recordScreen, .recordPortion]],
+                     "the toolbar lists capture with scrolling, then record; text and QR are buttons "
+                        + "beside Markup and the color picker has no button")
+        suite.expect(CaptureToolbarMode.groups(available: [.color]).isEmpty,
+                     "the color picker alone leaves no mode buttons, so no stray separator")
         suite.expect(CaptureToolbarMode.groups(available: [.recording])
                         == [[.recordScreen, .recordPortion]],
                      "a mode without its tool installed is left off the toolbar")

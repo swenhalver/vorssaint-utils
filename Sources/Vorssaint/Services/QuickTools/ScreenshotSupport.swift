@@ -263,7 +263,7 @@ enum CaptureToolbarMode: String, CaseIterable {
     }
 
     /// The buttons whose tool is installed, grouped as the toolbar shows
-    /// them: capture, record, then Vorssaint's own tools.
+    /// them: capture, then record.
     static func groups(available: [ScreenCaptureTool]) -> [[CaptureToolbarMode]] {
         let capture = (available.contains(.screenshot)
             ? [CaptureToolbarMode.captureScreen, .captureWindow, .capturePortion] : [])
@@ -271,9 +271,9 @@ enum CaptureToolbarMode: String, CaseIterable {
         let record = available.contains(.recording)
             ? [CaptureToolbarMode.recordScreen, .recordPortion] : []
         // Text and QR are one-click buttons beside Markup, not modes to
-        // switch to.
-        let extras = [CaptureToolbarMode.color].filter { available.contains($0.tool) }
-        return [capture, record, extras].filter { !$0.isEmpty }
+        // switch to. The color picker has no button: its own shortcut opens
+        // the toolbar in color mode, where no mode button is lit.
+        return [capture, record].filter { !$0.isEmpty }
     }
 
     /// Markup photographs the area, so it is offered wherever an area,

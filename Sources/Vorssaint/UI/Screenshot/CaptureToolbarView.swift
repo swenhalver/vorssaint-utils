@@ -6,9 +6,11 @@ import SwiftUI
 
 /// The capture toolbar, laid out like the one macOS opens with
 /// Command-Shift-5: close, the three capture modes and scrolling capture,
-/// the two record modes, the color picker, then Options, the one-click text
-/// and QR buttons, Markup and the button that takes the shot. Dragging its background moves it; the overlay keeps
-/// it on the display and remembers where it was left.
+/// the two record modes, then Options, the one-click text and QR buttons,
+/// Markup and the button that takes the shot. The color picker has no button;
+/// opened by its shortcut, the bar shows only the modes to switch to.
+/// Dragging its background moves it; the overlay keeps it on the display and
+/// remembers where it was left.
 struct CaptureToolbarView: View {
     @ObservedObject var options: ScreenCaptureSelectionOptions
     @ObservedObject private var l10n = L10n.shared
@@ -40,7 +42,9 @@ struct CaptureToolbarView: View {
                     .accessibilityAddTraits(options.mode == mode ? .isSelected : [])
                 }
             }
-            separator
+            if options.selectedTool != .color {
+                separator
+            }
             if options.selectedTool.offersOptions {
                 optionsButton
             }
