@@ -60,6 +60,9 @@ final class ExtraBrightnessService: ObservableObject {
     private var metalDevice: MTLDevice?
     private var commandQueue: MTLCommandQueue?
     private var pollTimer: Timer?
+    private var nativeCaptureActive = false
+    private var nativeCaptureCheckPending = false
+    private var nativeCaptureGeneration = 0
     private var screenObserver: NSObjectProtocol?
     private var workspaceObservers: [NSObjectProtocol] = []
     /// While the screens sleep the compositor stops recycling drawables and
@@ -170,11 +173,13 @@ final class ExtraBrightnessService: ObservableObject {
         // sliders or alerts tracks the mouse; the default mode alone pauses
         // there, long enough for the grant to lapse.
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            self?.checkNativeCapture()
             self?.renderIfNeeded()
         }
         timer.tolerance = 0.05
         RunLoop.main.add(timer, forMode: .common)
         pollTimer = timer
+        checkNativeCapture()
         renderIfNeeded()
     }
 
@@ -186,6 +191,9 @@ final class ExtraBrightnessService: ObservableObject {
         guard pollTimer != nil || !overlayWindows.isEmpty || screenObserver != nil else { return }
         pollTimer?.invalidate()
         pollTimer = nil
+        nativeCaptureGeneration &+= 1
+        nativeCaptureCheckPending = false
+        nativeCaptureActive = false
         if !preservingObservers { removeObserver() }
         overlayWindows.forEach { $0.orderOut(nil) }
         overlayWindows = []
@@ -337,6 +345,23 @@ final class ExtraBrightnessService: ObservableObject {
         return NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.AppStore"
     }
 
+    private func checkNativeCapture() {
+        guard !screensAsleep, !nativeCaptureCheckPending else { return }
+        nativeCaptureCheckPending = true
+        let generation = nativeCaptureGeneration
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let captureWindows = ExtraBrightnessSupport.nativeCaptureWindowNumbers()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.nativeCaptureGeneration == generation else { return }
+                self.nativeCaptureCheckPending = false
+                let active = ExtraBrightnessSupport.nativeCaptureSelectorReceivesInput(captureWindows)
+                guard self.nativeCaptureActive != active else { return }
+                self.nativeCaptureActive = active
+                self.renderIfNeeded()
+            }
+        }
+    }
+
     /// The windows belong to every Space and sit out Exposé. Bound to a single
     /// Space it travelled with that Space: swiping to another desktop slid the
     /// overlay off screen for the whole animation, taking the boost with it
@@ -394,8 +419,8 @@ final class ExtraBrightnessService: ObservableObject {
             window.ignoresMouseEvents = true
             window.isReleasedWhenClosed = false
             window.animationBehavior = .none
-            // Screenshots and recordings must show the real content, not the
-            // boosted composite (the overlay would wash captures out).
+            // Legacy capture paths should not include the boosted composite;
+            // the native window picker can still select this window.
             window.sharingType = .none
             window.collectionBehavior = Self.overlayCollectionBehavior
 
@@ -518,7 +543,8 @@ final class ExtraBrightnessService: ObservableObject {
         // catch it; that path is still untested and may still be affected.
         // Only the screen-sized multiply windows ever covered those sheets;
         // the gamma boost has nothing on screen but its one-pixel trigger.
-        guard gammaBoost != nil || !Self.systemAuthorizationUIIsActive() else {
+        // A native screen capture hides the overlay either way.
+        guard gammaBoost != nil || !Self.systemAuthorizationUIIsActive(), !nativeCaptureActive else {
             overlayWindows.forEach { $0.orderOut(nil) }
             triggerWindow?.orderOut(nil)
             return

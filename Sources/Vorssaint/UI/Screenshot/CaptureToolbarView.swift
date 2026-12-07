@@ -102,7 +102,7 @@ struct CaptureToolbarView: View {
         case .capturePortion: return strings.capturePortion
         case .recordScreen: return strings.recordScreen
         case .recordPortion: return strings.recordPortion
-        case .captureScrolling, .text, .color: return mode.tool.settingsTitle(l10n.s, language: l10n.language)
+        case .captureScrolling, .text, .color, .qr: return mode.tool.settingsTitle(l10n.s, language: l10n.language)
         }
     }
 

@@ -24,6 +24,9 @@ enum CaptureToolbarAction {
 final class ScreenCaptureSelectionOptions: ObservableObject {
     let availableTools: [ScreenCaptureTool]
     let showsCaptureMenu: Bool
+    /// The selection was opened by the Copy text shortcut, so confirming
+    /// text reads OCR only. Switching to QR still reads the code.
+    let dedicatedTextCapture: Bool
     let controlsInNotch: Bool
     var hasFocusedControl = false
     var onPresentationReady: (() -> Void)?
@@ -56,12 +59,14 @@ final class ScreenCaptureSelectionOptions: ObservableObject {
 
     init(availableTools: [ScreenCaptureTool], selectedTool: ScreenCaptureTool,
          showsCaptureMenu: Bool, controlsInNotch: Bool = false,
+         dedicatedTextCapture: Bool = false,
          defaults: UserDefaults = .standard) {
         precondition(availableTools.contains(selectedTool))
         self.availableTools = availableTools
         self.selectedTool = selectedTool
         self.showsCaptureMenu = showsCaptureMenu
         self.controlsInNotch = controlsInNotch
+        self.dedicatedTextCapture = dedicatedTextCapture
         self.target = controlsInNotch
             ? .portion
             : ScreenCaptureTarget.remembered(for: selectedTool) { defaults.string(forKey: $0) }
@@ -141,7 +146,7 @@ final class ScreenCaptureService: ObservableObject {
     private var readyWork: DispatchWorkItem?
     private var readyObservers: [NSObjectProtocol] = []
     /// What was opened last, which is what is most likely asked for next.
-    private var lastOpened: (tool: ScreenCaptureTool, showsCaptureMenu: Bool)?
+    private var lastOpened: (tool: ScreenCaptureTool, showsCaptureMenu: Bool, dedicatedTextCapture: Bool)?
     private var countdown: DispatchWorkItem?
     private var countdownTools: [ScreenCaptureTool]?
     private var countdownRemaining = 0
@@ -263,6 +268,9 @@ final class ScreenCaptureService: ObservableObject {
         }
 
         let showsCaptureMenu = selected.showsCaptureMenu(fromShortcut: fromShortcut)
+        // Only the Copy text shortcut forces OCR. Every other text capture
+        // still honors Read QR codes, which is the combined mode.
+        let dedicatedTextCapture = fromShortcut && selected == .text
         // A screenshot's timer runs after the pick (ScreenshotSelectionController);
         // a scrolling capture's still runs before the surface opens.
         let delay = selected == .scrolling
@@ -272,7 +280,7 @@ final class ScreenCaptureService: ObservableObject {
         let forMarkup = opensForMarkup
         performAfterDelay(delay, tools: tools) { [weak self] in
             self?.beginSelection(tools: tools, selected: selected, showsCaptureMenu: showsCaptureMenu,
-                                 forMarkup: forMarkup)
+                                 dedicatedTextCapture: dedicatedTextCapture, forMarkup: forMarkup)
         }
     }
 
@@ -319,18 +327,21 @@ final class ScreenCaptureService: ObservableObject {
     }
 
     private func beginSelection(tools: [ScreenCaptureTool], selected: ScreenCaptureTool,
-                               showsCaptureMenu: Bool, forMarkup: Bool = false) {
+                               showsCaptureMenu: Bool, dedicatedTextCapture: Bool = false,
+                               forMarkup: Bool = false) {
         guard selection == nil, !ScreenshotSelectionController.isSessionOnScreen else { return }
         let controlsInNotch = NotchSupport.routesCaptureControls() && NotchService.shared.acceptsSystemFeedback
-        lastOpened = (selected, showsCaptureMenu)
+        lastOpened = (selected, showsCaptureMenu, dedicatedTextCapture)
         let waiting = takeReadySurface(tools: tools, selected: selected,
                                        showsCaptureMenu: showsCaptureMenu,
-                                       controlsInNotch: controlsInNotch)
+                                       controlsInNotch: controlsInNotch,
+                                       dedicatedTextCapture: dedicatedTextCapture)
         let options = waiting?.options
             ?? ScreenCaptureSelectionOptions(availableTools: tools,
                                              selectedTool: selected,
                                              showsCaptureMenu: showsCaptureMenu,
-                                             controlsInNotch: controlsInNotch)
+                                             controlsInNotch: controlsInNotch,
+                                             dedicatedTextCapture: dedicatedTextCapture)
         self.options = options
         if forMarkup { options.markupRequested = true }
         startSelection(options: options, controller: waiting?.controller)
@@ -430,6 +441,7 @@ final class ScreenCaptureService: ObservableObject {
                 return
             }
             self.route(outcome, selected: options.selectedTool,
+                       dedicatedTextCapture: options.dedicatedTextCapture,
                        recorderAudio: options.recorderAudio)
         }
     }
@@ -447,6 +459,7 @@ final class ScreenCaptureService: ObservableObject {
 
     private func route(_ outcome: ScreenshotSelectionController.Outcome,
                        selected: ScreenCaptureTool,
+                       dedicatedTextCapture: Bool,
                        recorderAudio: RecorderSelectionAudioOptions) {
         guard ScreenshotSupport.captureRouteIsAuthorized(selected: selected) else { return }
         switch outcome {
@@ -454,8 +467,14 @@ final class ScreenCaptureService: ObservableObject {
             switch selected {
             case .screenshot:
                 ScreenshotService.shared.receiveUnifiedCapture(capture)
+            case .qr:
+                ScreenTextService.shared.receiveQRCapture(capture)
             case .text:
-                ScreenTextService.shared.receiveUnifiedCapture(capture)
+                if selected.textCaptureRead(dedicatedTextShortcut: dedicatedTextCapture) == .text {
+                    ScreenTextService.shared.receiveDedicatedTextCapture(capture)
+                } else {
+                    ScreenTextService.shared.receiveUnifiedCapture(capture)
+                }
             case .recording, .color, .scrolling:
                 showFailure(for: selected)
             }
@@ -656,11 +675,14 @@ final class ScreenCaptureService: ObservableObject {
         // or the top edge's, which both count as a shortcut.
         let showsCaptureMenu = lastOpened.flatMap { $0.tool == selected ? $0.showsCaptureMenu : nil }
             ?? selected.showsCaptureMenu(fromShortcut: true)
+        let dedicatedTextCapture = lastOpened.flatMap { $0.tool == selected ? $0.dedicatedTextCapture : nil }
+            ?? false
         let options = ScreenCaptureSelectionOptions(
             availableTools: available,
             selectedTool: selected,
             showsCaptureMenu: showsCaptureMenu,
-            controlsInNotch: NotchSupport.routesCaptureControls() && NotchService.shared.acceptsSystemFeedback)
+            controlsInNotch: NotchSupport.routesCaptureControls() && NotchService.shared.acceptsSystemFeedback,
+            dedicatedTextCapture: dedicatedTextCapture)
         let policy = capturePolicy(for: options)
         // A frozen surface shows photographs taken as it opens.
         guard !policy.freeze else { return }
@@ -678,7 +700,8 @@ final class ScreenCaptureService: ObservableObject {
     /// nothing it was built from has changed. Otherwise it is let go, and
     /// the caller builds one as it always did.
     private func takeReadySurface(tools: [ScreenCaptureTool], selected: ScreenCaptureTool,
-                                  showsCaptureMenu: Bool, controlsInNotch: Bool) -> ReadySurface? {
+                                  showsCaptureMenu: Bool, controlsInNotch: Bool,
+                                  dedicatedTextCapture: Bool = false) -> ReadySurface? {
         guard let waiting = ready else {
             CaptureTiming.note("no surface built ahead")
             return nil
@@ -691,7 +714,8 @@ final class ScreenCaptureService: ObservableObject {
         var mismatch: String?
         if waiting.options.availableTools != tools || waiting.options.selectedTool != selected
             || waiting.options.showsCaptureMenu != showsCaptureMenu
-            || waiting.options.controlsInNotch != controlsInNotch {
+            || waiting.options.controlsInNotch != controlsInNotch
+            || waiting.options.dedicatedTextCapture != dedicatedTextCapture {
             mismatch = "another tool or menu"
         } else if !waiting.controller.coversCurrentScreens {
             mismatch = "displays changed"
