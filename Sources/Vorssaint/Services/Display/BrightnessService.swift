@@ -1482,13 +1482,16 @@ final class BrightnessService: ObservableObject {
 
     private func removeFunctionKeyTap() {
         let snapshot = keyThreadLock.withLock {
-            () -> (runLoop: CFRunLoop?, tap: CFMachPort?, threadExists: Bool) in
+            () -> (runLoop: CFRunLoop?, threadExists: Bool) in
             shouldStopFunctionKeyThread = true
             pendingFunctionKeyRestart = false
             swallowedKeyCodes.removeAll()
-            return (functionKeyRunLoop, functionKeyTap, functionKeyThread != nil)
+            // Disable while holding the lock: the tap thread clears
+            // functionKeyTap under this lock before it invalidates the port,
+            // so this can never touch a tap that is already torn down.
+            if let tap = functionKeyTap { CGEvent.tapEnable(tap: tap, enable: false) }
+            return (functionKeyRunLoop, functionKeyThread != nil)
         }
-        if let tap = snapshot.tap { CGEvent.tapEnable(tap: tap, enable: false) }
         if let runLoop = snapshot.runLoop {
             CFRunLoopPerformBlock(runLoop, CFRunLoopMode.commonModes.rawValue) {
                 CFRunLoopStop(runLoop)
@@ -1538,7 +1541,12 @@ final class BrightnessService: ObservableObject {
             } else {
                 CFRunLoopRun()
             }
-            CGEvent.tapEnable(tap: tap, enable: false)
+            // Unpublish the tap before tearing it down, so the main thread
+            // and the tap callback stop seeing it before it is invalidated.
+            keyThreadLock.withLock {
+                functionKeyTap = nil
+                CGEvent.tapEnable(tap: tap, enable: false)
+            }
             CFRunLoopRemoveSource(runLoop, source, .commonModes)
             CFMachPortInvalidate(tap)
             if clearFunctionKeyThread() { installFunctionKeyTap() }
