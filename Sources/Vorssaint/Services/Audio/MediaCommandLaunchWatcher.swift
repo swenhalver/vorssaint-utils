@@ -7,31 +7,50 @@ import Foundation
 /// Reports when the system opens an app for a media command. Headphones,
 /// AirPods and Control Center send Play through mediaremoted without any
 /// key event this process could observe; only the system log records that
-/// mediaremoted asked for the launch. Reading the log stream needs an admin
+/// mediaremoted asked for the launch. Reading the log needs an admin
 /// account; without one the stream ends at once and nothing is reported.
 final class MediaCommandLaunchWatcher {
-    typealias Handler = (_ bundleID: String, _ plays: Bool) -> Void
+    typealias Handler = (MusicLaunchSupport.CommandRequest) -> Void
 
     private var process: Process?
+    /// Streams being replaced. Each stays open a moment after its successor
+    /// starts, so no line falls between the two.
+    private var retiring: [Process] = []
     private var handler: Handler?
-    private var buffer = Data()
     private var restartWork: DispatchWorkItem?
+    private var rotateWork: DispatchWorkItem?
     private var quickExits = 0
     private var startedAt: TimeInterval = 0
-    private var terminationObserver: NSObjectProtocol?
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+    /// Lines both streams of an overlap reported; each request counts once.
+    private var recentLines: [String] = []
 
-    /// The stream ends on its own after this long and is started again, so
-    /// a stream orphaned by a crash cannot outlive the app for long.
+    /// Each stream ends on its own after this long, so a stream orphaned by
+    /// a crash cannot outlive the app for long.
     private static let streamTimeout = "10m"
+    /// A stream is replaced well before its timeout. `log` ends a stream
+    /// that is past its timeout when the next matching line wakes it, and
+    /// that line is never printed: the press it records then opens Music.
+    private static let rotateAfter: TimeInterval = 8 * 60
+    private static let overlap: TimeInterval = 2
+    private static let lookupQueue = DispatchQueue(label: "com.vorssaint.music-block.log-lookup",
+                                                   qos: .userInitiated)
 
     var isRunning: Bool { process != nil }
 
     func start(_ handler: @escaping Handler) {
         self.handler = handler
-        if terminationObserver == nil {
-            terminationObserver = NotificationCenter.default.addObserver(
-                forName: NSApplication.willTerminateNotification, object: nil, queue: .main
-            ) { [weak self] _ in self?.stop() }
+        if observers.isEmpty {
+            let app = NotificationCenter.default
+            let workspace = NSWorkspace.shared.notificationCenter
+            observers = [
+                (app, app.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
+                                      queue: .main) { [weak self] _ in self?.stop() }),
+                // A stream's timeout keeps running through sleep; the first
+                // press after waking must not land on a stream about to end.
+                (workspace, workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil,
+                                                  queue: .main) { [weak self] _ in self?.rotate() }),
+            ]
         }
         guard process == nil, restartWork == nil else { return }
         quickExits = 0
@@ -42,11 +61,39 @@ final class MediaCommandLaunchWatcher {
         handler = nil
         restartWork?.cancel()
         restartWork = nil
-        buffer.removeAll()
-        guard let running = process else { return }
+        rotateWork?.cancel()
+        rotateWork = nil
+        recentLines.removeAll()
+        for (center, observer) in observers { center.removeObserver(observer) }
+        observers = []
+        let running = retiring + [process].compactMap { $0 }
         process = nil
-        (running.standardOutput as? Pipe)?.fileHandleForReading.readabilityHandler = nil
-        if running.isRunning { running.terminate() }
+        retiring = []
+        for task in running { end(task) }
+    }
+
+    /// Reads the last few seconds of the log for launch requests, for a
+    /// launch the stream did not explain. Calls back on the main queue.
+    func lookUpRecent(_ completion: @escaping ([MusicLaunchSupport.CommandRequest]) -> Void) {
+        Self.lookupQueue.async {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/usr/bin/log")
+            task.arguments = ["show", "--style", "compact", "--last", MusicLaunchSupport.commandLookupSpan,
+                              "--predicate", MusicLaunchSupport.commandLaunchLogPredicate]
+            let pipe = Pipe()
+            task.standardOutput = pipe
+            task.standardError = FileHandle.nullDevice
+            var requests: [MusicLaunchSupport.CommandRequest] = []
+            if (try? task.run()) != nil {
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                task.waitUntilExit()
+                let now = Date(), uptime = ProcessInfo.processInfo.systemUptime
+                requests = String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap {
+                    MusicLaunchSupport.commandRequest(in: String($0), now: now, uptime: uptime)
+                }
+            }
+            DispatchQueue.main.async { completion(requests) }
+        }
     }
 
     private func launch() {
@@ -57,10 +104,17 @@ final class MediaCommandLaunchWatcher {
         let pipe = Pipe()
         task.standardOutput = pipe
         task.standardError = FileHandle.nullDevice
+        // Each stream keeps its own partial line; an overlapping stream's
+        // bytes must never be joined to it.
+        var buffer = Data()
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil }
-            DispatchQueue.main.async { self?.receive(data, from: task) }
+            if data.isEmpty { handle.readabilityHandler = nil; return }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                buffer.append(data)
+                self.receive(&buffer)
+            }
         }
         task.terminationHandler = { [weak self] ended in
             DispatchQueue.main.async { self?.streamEnded(ended) }
@@ -69,31 +123,75 @@ final class MediaCommandLaunchWatcher {
             try task.run()
             process = task
             startedAt = ProcessInfo.processInfo.systemUptime
+            scheduleRotation()
         } catch {
             process = nil
         }
     }
 
-    private func receive(_ data: Data, from task: Process) {
-        guard task === process, !data.isEmpty else { return }
-        buffer.append(data)
+    /// Lines are read until the stream's pipe closes, even after the stream
+    /// ended or was replaced: the last line before a stream ends is still a
+    /// press.
+    private func receive(_ buffer: inout Data) {
+        guard handler != nil else { buffer.removeAll(); return }
         while let newline = buffer.firstIndex(of: 0x0A) {
             let line = String(decoding: buffer[buffer.startIndex..<newline], as: UTF8.self)
             buffer.removeSubrange(buffer.startIndex...newline)
-            if let request = MusicLaunchSupport.commandLaunch(in: line) {
-                handler?(request.bundleID, request.plays)
-            }
+            guard !recentLines.contains(line),
+                  let request = MusicLaunchSupport.commandRequest(
+                    in: line, now: Date(), uptime: ProcessInfo.processInfo.systemUptime)
+            else { continue }
+            recentLines.append(line)
+            if recentLines.count > 16 { recentLines.removeFirst() }
+            handler?(request)
         }
         // A runaway line without a newline must not grow without bound.
         if buffer.count > 64 * 1024 { buffer.removeAll() }
     }
 
-    /// The timeout ends the stream on schedule; start it again at once. A
+    /// The wall clock is used so a rotation that came due during sleep
+    /// happens on waking.
+    private func scheduleRotation() {
+        rotateWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.rotate() }
+        rotateWork = work
+        DispatchQueue.main.asyncAfter(wallDeadline: .now() + Self.rotateAfter, execute: work)
+    }
+
+    /// Starts a fresh stream, then closes the old one once the two overlap.
+    private func rotate() {
+        guard handler != nil, let old = process else { return }
+        rotateWork?.cancel()
+        rotateWork = nil
+        process = nil
+        retiring.append(old)
+        launch()
+        guard process != nil else {
+            // No fresh stream; keep the old one rather than none.
+            retiring.removeAll { $0 === old }
+            process = old
+            scheduleRotation()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.overlap) { [weak self] in
+            guard let self, self.retiring.contains(where: { $0 === old }) else { return }
+            self.retiring.removeAll { $0 === old }
+            self.end(old)
+        }
+    }
+
+    private func end(_ task: Process) {
+        if task.isRunning { task.terminate() }
+    }
+
+    /// A stream that ends before its rotation is started again at once. A
     /// stream that keeps ending right away (no admin rights) is given up.
     private func streamEnded(_ ended: Process) {
+        retiring.removeAll { $0 === ended }
         guard ended === process else { return }
         process = nil
-        buffer.removeAll()
+        rotateWork?.cancel()
+        rotateWork = nil
         guard handler != nil else { return }
         let ranFor = ProcessInfo.processInfo.systemUptime - startedAt
         quickExits = ranFor < 5 ? quickExits + 1 : 0

@@ -664,6 +664,7 @@ def main():
                         ("    private func block(", ""),
                         ("    private func awaitMediaCommand(", "override "),
                         ("    private func blockForCommand(", ""),
+                        ("    private func consume(", ""),
                         ("    private func handleCommandRequest(", "")])
           + "}\n}\n")
     middle_click_lifecycle = "".join(

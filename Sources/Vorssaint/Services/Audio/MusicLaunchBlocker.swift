@@ -39,6 +39,11 @@ final class MusicLaunchBlocker: ObservableObject {
     /// The launch a media key just blocked. The system logs that launch's
     /// request afterwards, and that one line must not arm another block.
     private var lastBlockAt: TimeInterval?
+    /// When the last launch was blocked, kept so a log readback never takes
+    /// an older press as the reason for a newer launch.
+    private var lastBlockedLaunchAt: TimeInterval?
+    /// Logged requests already used to block or already set aside, by time.
+    private var consumedRequests: [TimeInterval] = []
 
     private init() {}
 
@@ -118,14 +123,16 @@ final class MusicLaunchBlocker: ObservableObject {
 
     private func block(_ app: NSRunningApplication, startingPlayback: Bool) {
         lastBlockAt = ProcessInfo.processInfo.systemUptime
+        lastBlockedLaunchAt = lastBlockAt
         guard app.forceTerminate() || app.terminate() else { return }
         openReplacementIfConfigured(startingPlayback: startingPlayback
             && UserDefaults.standard.bool(forKey: DefaultsKey.musicBlockPlayReplacement))
     }
 
     private func startCommandWatcher() {
-        commandWatcher.start { [weak self] bundleID, plays in
-            self?.handleCommandRequest(bundleID: bundleID, plays: plays)
+        commandWatcher.start { [weak self] request in
+            self?.handleCommandRequest(bundleID: request.bundleID, plays: request.plays,
+                                       loggedAt: request.loggedAt)
         }
     }
 
@@ -134,6 +141,8 @@ final class MusicLaunchBlocker: ObservableObject {
         commandRequest = nil
         unexplainedLaunch = nil
         lastBlockAt = nil
+        lastBlockedLaunchAt = nil
+        consumedRequests = []
     }
 
     /// No key explained this launch; a media-command request logged just
@@ -147,6 +156,36 @@ final class MusicLaunchBlocker: ObservableObject {
             return
         }
         unexplainedLaunch = (app, now)
+        lookUpLoggedCommand(for: app, launchedAt: now)
+    }
+
+    /// The stream can miss a request: a stream past its timeout ends on the
+    /// line instead of printing it, and a stream is briefly down when it is
+    /// replaced. The log itself still has the line, so it is read back.
+    private func lookUpLoggedCommand(for app: NSRunningApplication, launchedAt: TimeInterval) {
+        let pid = app.processIdentifier
+        DispatchQueue.main.asyncAfter(deadline: .now() + MusicLaunchSupport.commandLookupDelay) { [weak self] in
+            guard let self, self.unexplainedLaunch?.app.processIdentifier == pid else { return }
+            self.commandWatcher.lookUpRecent { [weak self] requests in
+                guard let self, let pending = self.unexplainedLaunch,
+                      pending.app.processIdentifier == pid, !pending.app.isTerminated,
+                      self.isEnabled, AXIsProcessTrusted(), !self.observers.isEmpty,
+                      let bundleID = pending.app.bundleIdentifier,
+                      let request = MusicLaunchSupport.loggedRequest(
+                        requests, bundleID: bundleID, launchAt: launchedAt,
+                        after: self.lastBlockedLaunchAt, consumed: self.consumedRequests)
+                else { return }
+                self.unexplainedLaunch = nil
+                self.consume(request.loggedAt)
+                self.blockForCommand(pending.app, startingPlayback: request.plays)
+            }
+        }
+    }
+
+    private func consume(_ loggedAt: TimeInterval?) {
+        guard let loggedAt else { return }
+        consumedRequests.append(loggedAt)
+        if consumedRequests.count > 8 { consumedRequests.removeFirst() }
     }
 
     /// The request that explains this launch has been read already, so no
@@ -157,10 +196,12 @@ final class MusicLaunchBlocker: ObservableObject {
         lastBlockAt = nil
     }
 
-    private func handleCommandRequest(bundleID: String, plays: Bool) {
+    private func handleCommandRequest(bundleID: String, plays: Bool, loggedAt: TimeInterval? = nil) {
         guard Self.blockedBundleIDs.contains(bundleID), isEnabled, AXIsProcessTrusted(),
               !observers.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
+        // Whatever this request is used for below, a readback must not use it again.
+        consume(loggedAt)
         if let pending = unexplainedLaunch, pending.app.bundleIdentifier == bundleID {
             unexplainedLaunch = nil
             if !pending.app.isTerminated,

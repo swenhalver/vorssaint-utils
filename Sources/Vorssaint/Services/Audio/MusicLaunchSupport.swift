@@ -94,6 +94,58 @@ enum MusicLaunchSupport {
         return (bundleID, command == "Play" || command == "TogglePlayPause")
     }
 
+    /// A media-command request read from the log. `loggedAt` is on the
+    /// system-uptime clock, nil when the line carried no readable time.
+    struct CommandRequest: Equatable {
+        let bundleID: String
+        let plays: Bool
+        let loggedAt: TimeInterval?
+    }
+
+    /// How long after an unexplained launch the log is read back for a
+    /// request the stream missed, so mediaremoted's line has been stored.
+    static let commandLookupDelay: TimeInterval = 0.3
+    /// How far back that readback looks.
+    static let commandLookupSpan = "8s"
+    /// Two readings of one logged line agree to well within this.
+    static let sameRequestTolerance: TimeInterval = 0.05
+
+    private static let logTimestampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        return formatter
+    }()
+
+    /// The wall-clock time a compact-style log line starts with.
+    static func logTimestamp(in line: String) -> Date? {
+        guard line.count >= 23 else { return nil }
+        return logTimestampFormatter.date(from: String(line.prefix(23)))
+    }
+
+    /// A logged request with its time moved onto the uptime clock, which the
+    /// launch notifications and media keys are timed with.
+    static func commandRequest(in line: String, now: Date, uptime: TimeInterval) -> CommandRequest? {
+        guard let launch = commandLaunch(in: line) else { return nil }
+        let loggedAt = logTimestamp(in: line).map { uptime - now.timeIntervalSince($0) }
+        return CommandRequest(bundleID: launch.bundleID, plays: launch.plays, loggedAt: loggedAt)
+    }
+
+    /// The request in a log readback that explains a launch the stream did
+    /// not: for the same app, close to the launch, newer than the last block
+    /// and not one already used, so an earlier press cannot block a later
+    /// launch the user asked for.
+    static func loggedRequest(_ requests: [CommandRequest], bundleID: String, launchAt: TimeInterval,
+                              after lastBlock: TimeInterval?, consumed: [TimeInterval]) -> CommandRequest? {
+        requests.filter { request in
+            guard request.bundleID == bundleID, let at = request.loggedAt,
+                  isCommandLaunch(launchAt: launchAt, requestAt: at) else { return false }
+            if let lastBlock, at <= lastBlock { return false }
+            return !consumed.contains { abs($0 - at) <= sameRequestTolerance }
+        }.min { abs($0.loggedAt! - launchAt) < abs($1.loggedAt! - launchAt) }
+    }
+
     /// A launch and a logged media-command request belong together when
     /// they are seen within the window of each other, in either order.
     static func isCommandLaunch(launchAt: TimeInterval, requestAt: TimeInterval) -> Bool {

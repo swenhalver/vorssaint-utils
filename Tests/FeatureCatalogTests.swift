@@ -358,6 +358,34 @@ enum FeatureCatalogTests {
             in: "Response: MRDLaunchApplicationWithReason<command<Play>=A> for com.apple.Music") == nil
             && MusicLaunchSupport.commandLaunch(in: "Filtering the log data using \"process\"") == nil,
                "responses and stream headers are not launch requests")
+        let streamedLine = "2026-12-11 02:34:11.900 Df mediaremoted[364:c0953] [com.apple.amp.mediaremote:rr] "
+            + "Request: MRDLaunchApplicationWithReason<command<Play>=8D457EA8> for com.apple.Music"
+        var lineParts = DateComponents()
+        (lineParts.year, lineParts.month, lineParts.day) = (2026, 12, 11)
+        (lineParts.hour, lineParts.minute, lineParts.second, lineParts.nanosecond) = (2, 34, 12, 400_000_000)
+        let readAt = Calendar.current.date(from: lineParts)!
+        let streamed = MusicLaunchSupport.commandRequest(in: streamedLine, now: readAt, uptime: 1000)
+        suite.expect(streamed?.bundleID == "com.apple.Music" && streamed?.plays == true
+            && abs((streamed?.loggedAt ?? 0) - 999.5) < 0.001,
+               "a logged request's time is moved onto the uptime clock")
+        func logged(_ at: TimeInterval?, _ bundle: String = "com.apple.Music") -> MusicLaunchSupport.CommandRequest {
+            MusicLaunchSupport.CommandRequest(bundleID: bundle, plays: true, loggedAt: at)
+        }
+        suite.expect(MusicLaunchSupport.loggedRequest([logged(99.95)], bundleID: "com.apple.Music", launchAt: 100,
+                                                      after: nil, consumed: [])?.loggedAt == 99.95,
+               "a readback finds the request the stream lost when it ended")
+        suite.expect(MusicLaunchSupport.loggedRequest([logged(95.1), logged(99.9), logged(nil)],
+                                                      bundleID: "com.apple.Music", launchAt: 100,
+                                                      after: 95.2, consumed: [])?.loggedAt == 99.9,
+               "a readback picks the request of this press, not an earlier one")
+        suite.expect(MusicLaunchSupport.loggedRequest([logged(98.5)], bundleID: "com.apple.Music", launchAt: 100,
+                                                      after: 98.6, consumed: []) == nil
+            && MusicLaunchSupport.loggedRequest([logged(99.9)], bundleID: "com.apple.Music", launchAt: 100,
+                                                after: nil, consumed: [99.92]) == nil
+            && MusicLaunchSupport.loggedRequest([logged(99.9, "com.spotify.client"), logged(90)],
+                                                bundleID: "com.apple.Music", launchAt: 100,
+                                                after: nil, consumed: []) == nil,
+               "a readback ignores requests already blocked, already used, stale or for another app")
         suite.expect(MusicLaunchSupport.isCommandLaunch(launchAt: 10, requestAt: 9.6)
             && MusicLaunchSupport.isCommandLaunch(launchAt: 10, requestAt: 11.5)
             && !MusicLaunchSupport.isCommandLaunch(launchAt: 10, requestAt: 14),
@@ -3463,6 +3491,12 @@ enum MusicLaunchBlockerContract {
         var lastMediaKeyCode: UInt16?
         var judgedLaunchPID: pid_t?
         var lastBlockAt: TimeInterval?
+        var lastBlockedLaunchAt: TimeInterval?
+        var consumedRequests: [TimeInterval] = []
+        var lookedUpPIDs: [pid_t] = []
+        func lookUpLoggedCommand(for app: NSRunningApplication, launchedAt: TimeInterval) {
+            lookedUpPIDs.append(app.processIdentifier)
+        }
         var commandRequest: (bundleID: String, at: TimeInterval, plays: Bool)?
         var unexplainedLaunch: (app: NSRunningApplication, at: TimeInterval)?
         var commandWatcherRunning = false
@@ -3689,6 +3723,10 @@ enum MusicLaunchBlockerContract {
         suite.expect(keyedAgain.forceCalls == 1 && afterKey.forceCalls == 1,
                      "only one late request is dropped after a media key; the next one blocks")
         let unasked = launch(69, at: 190)
-        suite.expect(unasked.forceCalls == 0, "a launch with no request and no key is left alone")
+        suite.expect(unasked.forceCalls == 0 && service.lookedUpPIDs.last == 69,
+                     "a launch with no request and no key is left alone until the log is read back")
+        service.handleCommandRequest(bundleID: "com.apple.Music", plays: true, loggedAt: 189.9)
+        suite.expect(service.consumedRequests.last == 189.9,
+                     "a request the stream delivered is never used again by a readback")
     }
 }
