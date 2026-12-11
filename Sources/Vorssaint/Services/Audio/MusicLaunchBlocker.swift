@@ -200,6 +200,10 @@ final class MusicLaunchBlocker: ObservableObject {
         guard Self.blockedBundleIDs.contains(bundleID), isEnabled, AXIsProcessTrusted(),
               !observers.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
+        // A readback already blocked the launch this request explains.
+        if let loggedAt, consumedRequests.contains(where: {
+            abs($0 - loggedAt) <= MusicLaunchSupport.sameRequestTolerance
+        }) { return }
         // Whatever this request is used for below, a readback must not use it again.
         consume(loggedAt)
         if let pending = unexplainedLaunch, pending.app.bundleIdentifier == bundleID {

@@ -3728,5 +3728,9 @@ enum MusicLaunchBlockerContract {
         service.handleCommandRequest(bundleID: "com.apple.Music", plays: true, loggedAt: 189.9)
         suite.expect(service.consumedRequests.last == 189.9,
                      "a request the stream delivered is never used again by a readback")
+        service.commandRequest = nil
+        service.handleCommandRequest(bundleID: "com.apple.Music", plays: true, loggedAt: 189.92)
+        suite.expect(service.commandRequest == nil,
+                     "a request a readback already used cannot arm a block when the stream delivers it late")
     }
 }
