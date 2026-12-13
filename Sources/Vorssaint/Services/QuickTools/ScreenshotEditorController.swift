@@ -233,11 +233,17 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
     private var cropMoveOrigin: CGRect?
     private var cropSelectionOrigin: CGRect?
     private var dragRegistered = false
+    /// A Shift-press on a mark: moving it drags a copy and leaves the original.
+    private var copiesOnMove = false
     private var editingSelectedAnnotation = false
     private var newTextID: UUID?
     /// System uptime of the last press, drag or release in the editor window.
     /// Nothing on screen reads it, so it is not published.
     private(set) var lastPointerActivityUptime: TimeInterval = -.infinity
+
+    /// Where the pointer is over the canvas, in image pixels; nil off it.
+    /// It places the right-click menu's actions, so it is not published.
+    var hoverImagePoint: CGPoint?
 
     func notePointerActivity() {
         lastPointerActivityUptime = ProcessInfo.processInfo.systemUptime
@@ -826,9 +832,12 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
 
     // MARK: - Gestures (image-pixel coordinates)
 
-    func beginDrag(at point: CGPoint) {
+    /// `copying` (Shift held at the press) makes moving a mark drag a copy
+    /// of it, leaving the original in place. Resizing by a handle ignores it.
+    func beginDrag(at point: CGPoint, copying: Bool = false) {
         dragStart = point
         dragRegistered = false
+        copiesOnMove = copying
         editingSelectedAnnotation = false
         // A spotlight region claims only its handles and edge, so a drag
         // inside the one just drawn lights another region.
@@ -980,11 +989,22 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             return
         }
         guard let selectedID,
-              let index = annotations.firstIndex(where: { $0.id == selectedID })
+              var index = annotations.firstIndex(where: { $0.id == selectedID })
         else { return }
         if !dragRegistered {
             registerUndo()
             dragRegistered = true
+            if copiesOnMove, activeHandle == nil {
+                // The copy sits just above the original and is what moves,
+                // so the original stays exactly where it was.
+                let copy = annotations[index].copy()
+                index += 1
+                annotations.insert(copy, at: index)
+                if copy.tool == .counter {
+                    annotations = ScreenshotSupport.renumberingCounters(annotations)
+                }
+                self.selectedID = copy.id
+            }
         }
         if let handle = activeHandle {
             if annotations[index].points.count >= 2 {
@@ -1025,6 +1045,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             cropSelectionOrigin = nil
             cropLoupePoint = nil
             dragRegistered = false
+            copiesOnMove = false
             editingSelectedAnnotation = false
         }
         if editingSelectedAnnotation {
@@ -1268,6 +1289,85 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         annotations = ScreenshotSupport.renumberingCounters(reordered)
     }
 
+    /// A mark copied from the right-click menu, shared by every editor. It
+    /// pastes only while the system clipboard is unchanged since the copy,
+    /// so copying something newer elsewhere wins on the next paste.
+    private static var copiedMark: (annotation: ScreenshotSupport.Annotation, changeCount: Int)?
+
+    /// How far a duplicate or a repeated paste lands from its source.
+    private var duplicateOffset: CGFloat { 16 * scale }
+
+    var hasCopiedMark: Bool {
+        guard let copied = Self.copiedMark else { return false }
+        return copied.changeCount == NSPasteboard.general.changeCount
+    }
+
+    func copySelectedMark() {
+        guard let selectedID,
+              let selected = annotations.first(where: { $0.id == selectedID }) else { return }
+        Self.copiedMark = (selected, NSPasteboard.general.changeCount)
+    }
+
+    /// Pastes the copied mark centred on `point`, or beside where it was
+    /// copied from. Each paste is a new mark; the copy stays for the next.
+    @discardableResult
+    func pasteCopiedMark(at point: CGPoint? = nil) -> Bool {
+        guard hasCopiedMark, let source = Self.copiedMark?.annotation else { return false }
+        let bounds = CGRect(origin: .zero, size: imageSize)
+        let center = source.center
+        var target = point ?? CGPoint(x: center.x + duplicateOffset, y: center.y + duplicateOffset)
+        // Another editor's canvas can be smaller; the mark lands on this one.
+        target.x = min(max(target.x, bounds.minX), bounds.maxX)
+        target.y = min(max(target.y, bounds.minY), bounds.maxY)
+        let pasted = source.copy().offsetBy(dx: target.x - center.x, dy: target.y - center.y)
+        if point == nil {
+            // Pasting again cascades instead of stacking on the last paste.
+            Self.copiedMark?.annotation = pasted
+        }
+        insertMark(pasted, above: nil)
+        return true
+    }
+
+    func duplicateSelected() {
+        guard let selectedID,
+              let index = annotations.firstIndex(where: { $0.id == selectedID }) else { return }
+        let duplicate = annotations[index].copy()
+            .offsetBy(dx: duplicateOffset, dy: duplicateOffset)
+        insertMark(duplicate, above: index)
+    }
+
+    /// Adds a mark as one undo step and selects it: directly above `index`,
+    /// or on top of everything.
+    private func insertMark(_ mark: ScreenshotSupport.Annotation, above index: Int?) {
+        registerUndo()
+        clearTextSelection()
+        editingTextID = nil
+        if let index {
+            annotations.insert(mark, at: index + 1)
+        } else {
+            annotations.append(mark)
+        }
+        if mark.tool == .counter {
+            annotations = ScreenshotSupport.renumberingCounters(annotations)
+        }
+        if let placed = annotations.first(where: { $0.id == mark.id }) { syncControls(to: placed) }
+        selectedID = mark.id
+    }
+
+    /// Selection for a right-click: the selected mark keeps it where it
+    /// owns the point, otherwise the mark under the point, or none.
+    func selectForContextMenu(at point: CGPoint) {
+        if selectedAnnotationOwns(point) { return }
+        clearTextSelection()
+        guard let hitID = hitTest(point),
+              let hit = annotations.first(where: { $0.id == hitID }) else {
+            selectedID = nil
+            return
+        }
+        syncControls(to: hit)
+        selectedID = hitID
+    }
+
     private var trimmedEditingText: String {
         editingText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -1426,6 +1526,7 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
     private var keyMonitor: Any?
     private var scrollMonitor: Any?
     private var pointerMonitor: Any?
+    private var contextMenuMonitor: Any?
 
     var protectedWindowIDs: Set<CGWindowID> {
         guard let window, window.isVisible, window.windowNumber > 0 else { return [] }
@@ -1544,6 +1645,16 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
             }
             return event
         }
+        // A right-click or Control-click on the canvas opens the mark menu.
+        contextMenuMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.rightMouseDown, .leftMouseDown]) { [weak self] event in
+            guard let self, let window = self.window, event.windowNumber == window.windowNumber,
+                  event.type == .rightMouseDown
+                    || event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .control,
+                  self.showMarkMenu(for: event, in: window)
+            else { return event }
+            return nil
+        }
         // Control-scroll adjusts canvas zoom.
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             guard let self, let window = self.window,
@@ -1581,6 +1692,58 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Copy, Paste, Duplicate and Delete for the mark under the pointer.
+    /// Returns false, leaving the click alone, off the canvas, while text is
+    /// being typed, or in a tool that does not place marks.
+    private func showMarkMenu(for event: NSEvent, in window: NSWindow) -> Bool {
+        guard let point = model.hoverImagePoint, let view = window.contentView,
+              model.editingTextID == nil, model.tool != .crop, model.tool != .expandCanvas
+        else { return false }
+        model.selectForContextMenu(at: point)
+        let hasMark = model.selectedID != nil
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, key: String, enabled: Bool, action: @escaping () -> Void) {
+            let item = NSMenuItem(title: title, action: #selector(MarkMenuAction.run), keyEquivalent: key)
+            let target = MarkMenuAction(action)
+            item.target = target
+            item.representedObject = target
+            item.isEnabled = enabled
+            menu.addItem(item)
+        }
+        add(strings.markCopy, key: "", enabled: hasMark) { [weak self] in
+            self?.model.copySelectedMark()
+        }
+        add(strings.markPaste, key: "v", enabled: model.hasCopiedMark || Self.clipboardMayHoldImage()) {
+            [weak self] in
+            guard let self else { return }
+            if !self.model.pasteCopiedMark(at: point) { self.pasteImageFromClipboard() }
+        }
+        add(strings.markDuplicate, key: "d", enabled: hasMark) { [weak self] in
+            self?.model.duplicateSelected()
+        }
+        menu.addItem(.separator())
+        add(strings.markDelete, key: "\u{8}", enabled: hasMark) { [weak self] in
+            self?.model.deleteSelected()
+        }
+        if let delete = menu.items.last { delete.keyEquivalentModifierMask = [] }
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
+        return true
+    }
+
+    /// A quick look at the clipboard's types, without reading the image.
+    private static func clipboardMayHoldImage() -> Bool {
+        let types = NSPasteboard.general.types ?? []
+        return types.contains(.fileURL) || types.contains(.png) || types.contains(.tiff)
+            || NSImage.imageTypes.contains { types.contains(NSPasteboard.PasteboardType($0)) }
+    }
+
+    private final class MarkMenuAction: NSObject {
+        private let action: () -> Void
+        init(_ action: @escaping () -> Void) { self.action = action }
+        @objc func run() { action() }
+    }
+
     private func handleKey(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let key = Int(event.keyCode)
@@ -1616,7 +1779,12 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
                     copyToClipboard()
                 }
                 return true
-            case kVK_ANSI_V: pasteImageFromClipboard(); return true
+            case kVK_ANSI_V:
+                if !model.pasteCopiedMark() { pasteImageFromClipboard() }
+                return true
+            case kVK_ANSI_D:
+                model.duplicateSelected()
+                return true
             case kVK_ANSI_S:
                 if flags.contains(.shift) { saveAs() } else { save() }
                 return true
@@ -1931,6 +2099,10 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
         if let scrollMonitor {
             NSEvent.removeMonitor(scrollMonitor)
             self.scrollMonitor = nil
+        }
+        if let contextMenuMonitor {
+            NSEvent.removeMonitor(contextMenuMonitor)
+            self.contextMenuMonitor = nil
         }
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)

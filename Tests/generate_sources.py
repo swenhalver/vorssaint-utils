@@ -417,7 +417,8 @@ def main():
               "    private func finishDrawing(", "    private func updateDraft(",
               "    func selectedAnnotationOwns(", "    private func selectExistingAnnotation(",
               "    private func beginSelectDrag(", "    private func finishSelectDrag(",
-              "    private func syncControls(", "    func wordIndex("])
+              "    private func syncControls(", "    func wordIndex(",
+              "    func duplicateSelected()", "    private func insertMark("])
           + declaration(editor, "    private func continueSelectDrag(").replace("private func", "func", 1)
           + "}\n}\nextension ScreenshotCanvasModelTests.CloseController {\n"
           + declaration(editor, "    func windowShouldClose(")

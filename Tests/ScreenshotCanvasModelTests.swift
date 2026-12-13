@@ -60,7 +60,9 @@ enum ScreenshotCanvasModelTests {
         var selectedWordIndexes: [Int] = []
         var activeHandle: ScreenshotSupport.Handle?
         var dragRegistered = false
+        var copiesOnMove = false
         var dragStart: CGPoint = .zero
+        var duplicateOffset: CGFloat { 16 * scale }
         var moveOrigin: CGRect = .zero
         var movePoints: [CGPoint] = []
         init(image: CGImage) { baseImage = image }
@@ -155,6 +157,38 @@ enum ScreenshotCanvasModelTests {
         host.leaveCanvasExpansion()
         suite.expect(host.tool == .select && host.imageSize == CGSize(width: 40, height: 40),
                      "escape in expand canvas at rest leaves the tool like crop, without changing the canvas")
+    }
+
+    private static func copyingMarks(_ suite: TestSuite) {
+        let host = Host(image: frame(width: 200, height: 200))
+        let box = ScreenshotSupport.Annotation(tool: .rect, rect: CGRect(x: 10, y: 10, width: 40, height: 30))
+        let one = ScreenshotSupport.Annotation(tool: .counter, rect: CGRect(x: 150, y: 150, width: 0, height: 0),
+                                               number: 1)
+        host.annotations = [box, one]
+        host.beginDrag(at: CGPoint(x: 30, y: 25), copying: true)
+        host.continueDrag(to: CGPoint(x: 90, y: 85))
+        host.endDrag(at: CGPoint(x: 90, y: 85), isTap: false)
+        suite.expect(host.annotations.count == 3 && host.annotations[0] == box
+                     && host.annotations[1].id != box.id
+                     && host.annotations[1].rect == CGRect(x: 70, y: 70, width: 40, height: 30)
+                     && host.selectedID == host.annotations[1].id,
+                     "a Shift-drag moves a selected copy just above the mark and leaves the original")
+        host.undo()
+        suite.expect(host.annotations.map(\.id) == [box.id, one.id],
+                     "one undo removes a Shift-drag copy")
+
+        host.beginDrag(at: CGPoint(x: 30, y: 25))
+        host.continueDrag(to: CGPoint(x: 40, y: 25))
+        host.endDrag(at: CGPoint(x: 40, y: 25), isTap: false)
+        suite.expect(host.annotations.count == 2 && host.annotations[0].rect.minX == 20,
+                     "a plain drag after a Shift-drag still moves the mark itself")
+
+        host.selectedID = one.id
+        host.duplicateSelected()
+        suite.expect(host.annotations.count == 3 && host.annotations[2].tool == .counter
+                     && host.annotations[2].number == 2 && host.annotations[2].rect.origin == CGPoint(x: 166, y: 166)
+                     && host.selectedID == host.annotations[2].id,
+                     "Duplicate places a numbered copy beside the mark and selects it")
     }
 
     private static func closingWithInlineText(_ suite: TestSuite) {
@@ -446,6 +480,7 @@ enum ScreenshotCanvasModelTests {
         spotlightAfterExpansion(suite)
         spotlightPastTheEdge(suite)
         leavingExpansion(suite)
+        copyingMarks(suite)
         let base = ScreenshotCanvasSupportTests.image(width: 40, height: 40)
         let host = Host(image: base)
         let pasted = ScreenshotCanvasSupportTests.image(width: 20, height: 10)

@@ -252,8 +252,11 @@ struct ScreenshotEditorView: View {
         .onContinuousHover { phase in
             switch phase {
             case .active(let location):
-                updateHoverCursor(at: imagePoint(from: location, zoom: zoom))
+                let point = imagePoint(from: location, zoom: zoom)
+                model.hoverImagePoint = point
+                updateHoverCursor(at: point)
             case .ended:
+                model.hoverImagePoint = nil
                 NSCursor.arrow.set()
             }
         }
@@ -428,7 +431,8 @@ struct ScreenshotEditorView: View {
                     drag.begin(at: value.startLocation)
                     dragCanvasArea = available
                     commitEditingTextIfNeeded()
-                    model.beginDrag(at: imagePoint(from: value.startLocation, zoom: zoom))
+                    model.beginDrag(at: imagePoint(from: value.startLocation, zoom: zoom),
+                                    copying: NSEvent.modifierFlags.contains(.shift))
                     if value.location != value.startLocation {
                         model.continueDrag(to: point)
                     }

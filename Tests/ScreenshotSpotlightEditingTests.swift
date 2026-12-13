@@ -37,6 +37,7 @@ enum ScreenshotSpotlightEditingTests {
         let imageSize = CGSize(width: 200, height: 100)
         var dragStart: CGPoint = .zero
         var dragRegistered = false
+        var copiesOnMove = false
         var editingSelectedAnnotation = false
         var cropDraft: CGRect?
         var cropLoupePoint: CGPoint?

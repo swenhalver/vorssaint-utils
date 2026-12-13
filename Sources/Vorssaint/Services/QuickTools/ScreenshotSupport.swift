@@ -2364,6 +2364,37 @@ enum ScreenshotSupport {
             self.imageAsset = imageAsset
             self.renderReferenceSize = renderReferenceSize
         }
+
+        /// The same mark under a new identity, for copies and duplicates.
+        func copy() -> Annotation {
+            Annotation(id: UUID(), tool: tool, rect: rect, points: points, text: text,
+                       color: color, stroke: stroke, textSize: textSize,
+                       blurLevel: blurLevel, blurStyle: blurStyle,
+                       blurTextOnly: blurTextOnly, arrowStyle: arrowStyle,
+                       scribbleSeed: scribbleSeed, number: number,
+                       imageAsset: imageAsset, renderReferenceSize: renderReferenceSize)
+        }
+
+        /// The mark's place on the canvas: its bounds, or its points' centre.
+        var center: CGPoint {
+            guard !points.isEmpty else { return CGPoint(x: rect.midX, y: rect.midY) }
+            let xs = points.map(\.x), ys = points.map(\.y)
+            return CGPoint(x: (xs.min()! + xs.max()!) / 2, y: (ys.min()! + ys.max()!) / 2)
+        }
+
+        /// The same mark moved. An image layer keeps whole pixels, so it
+        /// still exports pixel for pixel.
+        func offsetBy(dx: CGFloat, dy: CGFloat) -> Annotation {
+            var moved = self
+            if tool == .image {
+                moved.rect.origin = CGPoint(x: (rect.minX + dx).rounded(), y: (rect.minY + dy).rounded())
+            } else if points.isEmpty {
+                moved.rect = rect.offsetBy(dx: dx, dy: dy)
+            } else {
+                moved.points = points.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
+            }
+            return moved
+        }
     }
 
     /// The style values the editor controls should show for a picked mark.
