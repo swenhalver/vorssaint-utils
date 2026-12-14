@@ -59,6 +59,7 @@ enum ScreenshotSpotlightEditingTests {
         var blurLevel = ScreenshotSupport.BlurStrength.defaultLevel
         var blurStyle: ScreenshotSupport.BlurStyleID = .pixelate
         var blurTextOnly = false
+        var toolStyles = ScreenshotSupport.ToolStyles()
         var selectDrags: [CGPoint] = []
 
         let baseImage: CGImage

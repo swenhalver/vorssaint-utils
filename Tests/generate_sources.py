@@ -405,6 +405,12 @@ def main():
     write("ScreenshotCanvasModel.swift",
           "import AppKit\nextension ScreenshotCanvasModelTests {\nfinal class Host: Fixture {\n"
           + declaration(editor, "    @Published var editingTextID:").replace("@Published ", "", 1)
+          # The fixture holds these values; the editor's observers ride on top.
+          + "".join(declaration(editor, prefix).replace("@Published var", "override var", 1) for prefix in [
+              "    @Published var selectedID:", "    @Published var tool:",
+              "    @Published var color:", "    @Published var stroke:", "    @Published var textSize:",
+              "    @Published var blurLevel:", "    @Published var blurStyle:", "    @Published var blurTextOnly:",
+              "    @Published var arrowStyle:", "    @Published var sticker:"])
           + "".join(declaration(editor, prefix) for prefix in [
               "    func pasteImage(", "    func commitCanvasExpansion(",
               "    private var trimmedEditingText:", "    var hasPendingTextChanges:", "    func commitText(",
@@ -420,7 +426,10 @@ def main():
               "    private func syncControls(", "    func wordIndex(",
               "    func duplicateSelected()", "    private func insertMark(",
               "    func nudgeSelected(", "    private func registerCoalescedUndo(",
-              "    func dragModifiersChanged("])
+              "    func dragModifiersChanged(", "    private func showToolStyle()",
+              "    private func showStyle(", "    private var styleTarget:",
+              "    private func applyStyleToSelection()", "    private func applyBlurToSelection()",
+              "    private func applyStickerToSelection()"])
           + declaration(editor, "    private func continueSelectDrag(").replace("private func", "func", 1)
           + "}\n}\nextension ScreenshotCanvasModelTests.CloseController {\n"
           + declaration(editor, "    func windowShouldClose(")

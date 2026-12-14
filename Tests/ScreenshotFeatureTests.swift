@@ -2930,7 +2930,8 @@ enum ScreenshotFeatureTests {
                "the editor publishes the merged words and runs, and marks a band recognition failed on")
         suite.expect(screenshotEditorSource.contains("annotations[index].blurStyle = blurStyle")
                 && screenshotEditorSource.contains("annotations[index].blurTextOnly = blurTextOnly")
-                && screenshotEditorSource.contains("blurStyle: blurStyle, blurTextOnly: blurTextOnly"),
+                && screenshotEditorSource.contains("blurLevel: toolStyles.blurLevel, blurStyle: toolStyles.blurStyle,")
+                && screenshotEditorSource.contains("blurTextOnly: toolStyles.blurTextOnly)"),
                "new and picked blur areas take the chosen style and text only choice")
         suite.expect(screenshotEditorSource.contains("textRuns = nil"),
                "undoing a crop forgets runs that belong to the other picture")

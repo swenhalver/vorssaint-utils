@@ -27,7 +27,12 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
     private var expansionHandle: ScreenshotSupport.Handle?
     private var expansionStartPoint: CGPoint?
 
-    @Published var selectedID: UUID?
+    @Published var selectedID: UUID? {
+        didSet {
+            // With nothing picked, the bar shows what the active tool draws.
+            if selectedID == nil, oldValue != nil { showToolStyle() }
+        }
+    }
     @Published var editingTextID: UUID? {
         didSet {
             guard editingTextID != oldValue else { return }
@@ -53,6 +58,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                 cropDraft = nil
                 cropLoupePoint = nil
             }
+            if tool != oldValue, selectedID == nil { showToolStyle() }
         }
     }
     /// True while Command is held over the editor, which turns any drawing
@@ -81,56 +87,82 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
     private var textSelectionAnchor: CGPoint?
     /// A QR code found in the capture, offered as a copy or open action.
     @Published private(set) var qrReading: BarcodeDetector.Reading?
+    // The style bar's values: what the active tool draws next, or a picked
+    // mark's own style. Choosing one edits the picked mark and becomes the
+    // default of that mark's tool, or of the active tool with nothing
+    // picked. Showing one (`showStyle`) changes neither.
     @Published var color: ScreenshotSupport.ColorID {
         didSet {
-            UserDefaults.standard.set(color.rawValue, forKey: DefaultsKey.screenshotLastColor)
+            guard !showingStyle else { return }
+            toolStyles[styleTarget].color = color
             applyStyleToSelection()
         }
     }
     @Published var stroke: ScreenshotSupport.StrokeID {
         didSet {
-            UserDefaults.standard.set(stroke.rawValue, forKey: DefaultsKey.screenshotLastStroke)
+            guard !showingStyle else { return }
+            toolStyles[styleTarget].stroke = stroke
             applyStyleToSelection()
         }
     }
     @Published var textSize: Int {
         didSet {
-            UserDefaults.standard.set(textSize, forKey: DefaultsKey.screenshotLastTextSize)
+            guard !showingStyle else { return }
+            toolStyles.textSize = textSize
             applyStyleToSelection()
         }
     }
     @Published var blurLevel: Int {
         didSet {
-            UserDefaults.standard.set(blurLevel, forKey: DefaultsKey.screenshotLastBlurLevel)
+            guard !showingStyle else { return }
+            toolStyles.blurLevel = blurLevel
             applyBlurToSelection()
         }
     }
     @Published var blurStyle: ScreenshotSupport.BlurStyleID {
         didSet {
-            UserDefaults.standard.set(blurStyle.rawValue, forKey: DefaultsKey.screenshotLastBlurStyle)
+            guard !showingStyle else { return }
+            toolStyles.blurStyle = blurStyle
             applyBlurToSelection()
         }
     }
     @Published var blurTextOnly: Bool {
         didSet {
-            UserDefaults.standard.set(blurTextOnly, forKey: DefaultsKey.screenshotLastBlurTextOnly)
+            guard !showingStyle else { return }
+            toolStyles.blurTextOnly = blurTextOnly
             applyBlurToSelection()
         }
     }
     @Published var arrowStyle: ScreenshotSupport.ArrowStyleID {
         didSet {
-            UserDefaults.standard.set(arrowStyle.rawValue,
-                                      forKey: DefaultsKey.screenshotLastArrowStyle)
+            guard !showingStyle else { return }
+            toolStyles.arrowStyle = arrowStyle
             applyStyleToSelection()
         }
     }
     @Published var sticker: ScreenshotSupport.StickerID {
         didSet {
-            UserDefaults.standard.set(sticker.rawValue,
-                                      forKey: DefaultsKey.screenshotLastSticker)
+            guard !showingStyle else { return }
+            toolStyles.sticker = sticker
             applyStickerToSelection()
         }
     }
+    /// What each tool draws next, remembered between captures.
+    private var toolStyles: ScreenshotSupport.ToolStyles {
+        didSet {
+            guard toolStyles != oldValue else { return }
+            let defaults = UserDefaults.standard
+            defaults.set(toolStyles.encodedLooks(), forKey: DefaultsKey.screenshotToolStyles)
+            defaults.set(toolStyles.textSize, forKey: DefaultsKey.screenshotLastTextSize)
+            defaults.set(toolStyles.blurLevel, forKey: DefaultsKey.screenshotLastBlurLevel)
+            defaults.set(toolStyles.blurStyle.rawValue, forKey: DefaultsKey.screenshotLastBlurStyle)
+            defaults.set(toolStyles.blurTextOnly, forKey: DefaultsKey.screenshotLastBlurTextOnly)
+            defaults.set(toolStyles.arrowStyle.rawValue, forKey: DefaultsKey.screenshotLastArrowStyle)
+            defaults.set(toolStyles.sticker.rawValue, forKey: DefaultsKey.screenshotLastSticker)
+        }
+    }
+    /// True while the bar shows a style without anyone choosing it.
+    private var showingStyle = false
     @Published var annotationShadowsEnabled: Bool {
         didSet {
             UserDefaults.standard.set(annotationShadowsEnabled,
@@ -294,25 +326,40 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         baseImage = image
         self.scale = scale
         let defaults = UserDefaults.standard
-        tool = ScreenshotSupport.Tool.startingTool(
+        let startingTool = ScreenshotSupport.Tool.startingTool(
             remembered: defaults.string(forKey: DefaultsKey.screenshotLastTool))
-        color = ScreenshotSupport.ColorID.sanitized(
-            defaults.string(forKey: DefaultsKey.screenshotLastColor))
-        stroke = ScreenshotSupport.StrokeID.sanitized(
-            defaults.string(forKey: DefaultsKey.screenshotLastStroke))
-        textSize = ScreenshotSupport.sanitizedTextSize(
-            defaults.integer(forKey: DefaultsKey.screenshotLastTextSize))
-        blurLevel = ScreenshotSupport.BlurStrength.startingLevel(
-            remembered: defaults.integer(forKey: DefaultsKey.screenshotLastBlurLevel))
-        blurStyle = ScreenshotSupport.BlurStyleID.sanitized(
-            defaults.string(forKey: DefaultsKey.screenshotLastBlurStyle))
-        blurTextOnly = defaults.bool(forKey: DefaultsKey.screenshotLastBlurTextOnly)
+        tool = startingTool
+        // The colour and thickness last used by any tool, before each tool
+        // kept its own, start every tool nothing was chosen for yet.
+        var styles = ScreenshotSupport.ToolStyles(
+            fallback: .init(color: ScreenshotSupport.ColorID.sanitized(
+                                defaults.string(forKey: DefaultsKey.screenshotLastColor)),
+                            stroke: ScreenshotSupport.StrokeID.sanitized(
+                                defaults.string(forKey: DefaultsKey.screenshotLastStroke))),
+            textSize: ScreenshotSupport.sanitizedTextSize(
+                defaults.integer(forKey: DefaultsKey.screenshotLastTextSize)),
+            arrowStyle: ScreenshotSupport.ArrowStyleID.sanitized(
+                defaults.string(forKey: DefaultsKey.screenshotLastArrowStyle)),
+            blurLevel: ScreenshotSupport.BlurStrength.startingLevel(
+                remembered: defaults.integer(forKey: DefaultsKey.screenshotLastBlurLevel)),
+            blurStyle: ScreenshotSupport.BlurStyleID.sanitized(
+                defaults.string(forKey: DefaultsKey.screenshotLastBlurStyle)),
+            blurTextOnly: defaults.bool(forKey: DefaultsKey.screenshotLastBlurTextOnly),
+            sticker: ScreenshotSupport.StickerID.sanitized(
+                defaults.string(forKey: DefaultsKey.screenshotLastSticker)))
+        styles.decodeLooks(defaults.string(forKey: DefaultsKey.screenshotToolStyles))
+        toolStyles = styles
+        let barStyle = styles.barStyle(for: startingTool)
+        color = barStyle.color ?? styles.fallback.color
+        stroke = barStyle.stroke ?? styles.fallback.stroke
+        textSize = styles.textSize
+        blurLevel = styles.blurLevel
+        blurStyle = styles.blurStyle
+        blurTextOnly = styles.blurTextOnly
+        arrowStyle = styles.arrowStyle
+        sticker = styles.sticker
         spotlightDimStrength = ScreenshotSupport.sanitizedSpotlightDim(
             CGFloat(defaults.double(forKey: DefaultsKey.screenshotSpotlightDim)))
-        arrowStyle = ScreenshotSupport.ArrowStyleID.sanitized(
-            defaults.string(forKey: DefaultsKey.screenshotLastArrowStyle))
-        sticker = ScreenshotSupport.StickerID.sanitized(
-            defaults.string(forKey: DefaultsKey.screenshotLastSticker))
         annotationShadowsEnabled = defaults.bool(
             forKey: DefaultsKey.screenshotAnnotationShadows)
         let rawStyle = defaults.string(forKey: DefaultsKey.screenshotBackdropStyle) ?? ""
@@ -838,9 +885,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         // The sample must exist before the mark points at it, or the redraw
         // would show the area uncovered. Without one the area keeps its look.
         guard ensureBlurSample(blurStyle, level: blurLevel) else {
-            self.selectedID = nil
             syncControls(to: mark)
-            self.selectedID = selectedID
             return
         }
         registerUndo()
@@ -860,10 +905,25 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         annotations[index].text = sticker.rawValue
     }
 
-    /// Copies only the controls that have meaning for the picked annotation.
-    /// Unused values remain available as defaults for the next new mark.
+    /// Shows the controls that have meaning for the picked annotation. It
+    /// only shows them: what each tool draws next stays as it was.
     private func syncControls(to annotation: ScreenshotSupport.Annotation) {
-        let style = ScreenshotSupport.selectionStyle(for: annotation)
+        showStyle(ScreenshotSupport.selectionStyle(for: annotation),
+                  sticker: annotation.tool == .sticker
+                    ? ScreenshotSupport.StickerID.sanitized(annotation.text) : nil)
+    }
+
+    /// The bar shows what the active tool draws next.
+    private func showToolStyle() {
+        showStyle(toolStyles.barStyle(for: tool), sticker: toolStyles.sticker)
+    }
+
+    /// Puts values in the bar without choosing them, so no mark changes and
+    /// no tool's default moves.
+    private func showStyle(_ style: ScreenshotSupport.SelectionStyle,
+                           sticker: ScreenshotSupport.StickerID?) {
+        showingStyle = true
+        defer { showingStyle = false }
         if let color = style.color { self.color = color }
         if let stroke = style.stroke { self.stroke = stroke }
         if let textSize = style.textSize { self.textSize = textSize }
@@ -871,9 +931,13 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         if let blurStyle = style.blurStyle { self.blurStyle = blurStyle }
         if let blurTextOnly = style.blurTextOnly { self.blurTextOnly = blurTextOnly }
         if let arrowStyle = style.arrowStyle { self.arrowStyle = arrowStyle }
-        if annotation.tool == .sticker {
-            sticker = ScreenshotSupport.StickerID.sanitized(annotation.text)
-        }
+        if let sticker { self.sticker = sticker }
+    }
+
+    /// Whose default a style choice becomes: the picked mark's tool, or the
+    /// active tool with nothing picked.
+    private var styleTarget: ScreenshotSupport.Tool {
+        selectedID.flatMap { id in annotations.first { $0.id == id }?.tool } ?? tool
     }
 
     // MARK: - Gestures (image-pixel coordinates)
@@ -919,21 +983,23 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             }
         case .arrow, .line:
             let annotation = ScreenshotSupport.Annotation(
-                tool: tool, points: [point, point], color: color, stroke: stroke,
-                arrowStyle: arrowStyle)
+                tool: tool, points: [point, point], color: toolStyles[tool].color,
+                stroke: toolStyles[tool].stroke, arrowStyle: toolStyles.arrowStyle)
             annotations.append(annotation)
             draftID = annotation.id
         case .freehand:
             let annotation = ScreenshotSupport.Annotation(
-                tool: tool, points: [point], color: color, stroke: stroke)
+                tool: tool, points: [point], color: toolStyles[tool].color,
+                stroke: toolStyles[tool].stroke)
             annotations.append(annotation)
             draftID = annotation.id
         case .rect, .ellipse, .highlight, .pixelate, .redact, .spotlight:
-            if tool == .pixelate { ensureBlurSample(blurStyle, level: blurLevel) }
+            if tool == .pixelate { ensureBlurSample(toolStyles.blurStyle, level: toolStyles.blurLevel) }
             let annotation = ScreenshotSupport.Annotation(
                 tool: tool, rect: CGRect(origin: point, size: .zero),
-                color: color, stroke: stroke, blurLevel: blurLevel,
-                blurStyle: blurStyle, blurTextOnly: blurTextOnly)
+                color: toolStyles[tool].color, stroke: toolStyles[tool].stroke,
+                blurLevel: toolStyles.blurLevel, blurStyle: toolStyles.blurStyle,
+                blurTextOnly: toolStyles.blurTextOnly)
             annotations.append(annotation)
             draftID = annotation.id
         case .expandCanvas:
@@ -1131,8 +1197,9 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             guard isTap else { return }
             if selectExistingAnnotation(at: point) || pressCommittedText { return }
             var annotation = ScreenshotSupport.Annotation(
-                tool: .text, color: color, stroke: stroke, textSize: textSize)
-            annotation.rect = ScreenshotRenderer.textBounds("", at: point, textSize: textSize,
+                tool: .text, color: toolStyles[.text].color, stroke: toolStyles[.text].stroke,
+                textSize: toolStyles.textSize)
+            annotation.rect = ScreenshotRenderer.textBounds("", at: point, textSize: toolStyles.textSize,
                                                             scale: scale)
             annotations.append(annotation)
             newTextID = annotation.id
@@ -1149,9 +1216,9 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                 rect: ScreenshotSupport.stickerRect(centeredAt: point,
                                                      side: side,
                                                      within: bounds),
-                text: sticker.rawValue,
-                color: color,
-                stroke: stroke)
+                text: toolStyles.sticker.rawValue,
+                color: toolStyles[.sticker].color,
+                stroke: toolStyles[.sticker].stroke)
             annotations.append(annotation)
             selectedID = annotation.id
         case .counter:
@@ -1161,7 +1228,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             let annotation = ScreenshotSupport.Annotation(
                 tool: .counter,
                 rect: CGRect(x: point.x, y: point.y, width: 0, height: 0),
-                color: color, stroke: stroke, number: 1)
+                color: toolStyles[.counter].color, stroke: toolStyles[.counter].stroke, number: 1)
             annotations.append(annotation)
             annotations = ScreenshotSupport.renumberingCounters(annotations)
             selectedID = annotation.id

@@ -6,6 +6,16 @@ import Carbon.HIToolbox
 import Darwin
 
 enum ScreenshotCanvasModelTests {
+    /// Stands in for the app defaults, so switching tools in a test never
+    /// writes the test process's own.
+    enum UserDefaults {
+        final class Store {
+            private(set) var values: [String: Any] = [:]
+            func set(_ value: Any?, forKey key: String) { values[key] = value }
+        }
+        static let standard = Store()
+    }
+
     class Fixture {
         var baseImage: CGImage
         var imageSize: CGSize { CGSize(width: baseImage.width, height: baseImage.height) }
@@ -21,6 +31,8 @@ enum ScreenshotCanvasModelTests {
         var blurLevel = ScreenshotSupport.BlurStrength.defaultLevel
         var blurStyle: ScreenshotSupport.BlurStyleID = .pixelate
         var blurTextOnly = false
+        var toolStyles = ScreenshotSupport.ToolStyles(textSize: 24)
+        var showingStyle = false
         var cropResizeOrigin: CGRect?
         var cropMoveOrigin: CGRect?
         var cropSelectionOrigin: CGRect?
@@ -372,6 +384,68 @@ enum ScreenshotCanvasModelTests {
                      "the next click places new text")
     }
 
+    private static func rememberingToolStyles(_ suite: TestSuite) {
+        let host = Host(image: frame(width: 300, height: 300))
+        host.tool = .highlight
+        let highlight = (host.color, host.stroke)
+        host.tool = .redact
+        let redact = host.color
+        host.tool = .arrow
+        suite.expect(highlight == (.yellow, .medium) && redact == .black && host.color == .red,
+                     "a highlighter starts yellow, a redaction black and other tools red")
+        host.color = .blue
+        host.stroke = .large
+        host.tool = .rect
+        let rect = (host.color, host.stroke)
+        host.tool = .arrow
+        suite.expect(rect == (.red, .medium) && host.color == .blue && host.stroke == .large,
+                     "with nothing picked, a colour and thickness become the tool's own, shown again on return")
+
+        let box = ScreenshotSupport.Annotation(tool: .rect, rect: CGRect(x: 10, y: 10, width: 60, height: 40),
+                                               color: .green, stroke: .small)
+        var label = ScreenshotSupport.Annotation(tool: .text, text: "Hi", textSize: 48)
+        label.rect = CGRect(x: 200, y: 20, width: 40, height: 20)
+        host.annotations = [box, label]
+        host.beginDrag(at: CGPoint(x: 10, y: 30))
+        host.endDrag(at: CGPoint(x: 10, y: 30), isTap: true)
+        let shown = (host.color, host.stroke)
+        host.beginDrag(at: CGPoint(x: 120, y: 150))
+        host.continueDrag(to: CGPoint(x: 180, y: 200))
+        host.endDrag(at: CGPoint(x: 180, y: 200), isTap: false)
+        let drawn = host.annotations.last!
+        suite.expect(shown == (.green, .small) && drawn.tool == .arrow
+                     && drawn.color == .blue && drawn.stroke == .large
+                     && host.toolStyles[.rect].color == .red,
+                     "picking a mark shows its style without changing what the tool draws next")
+
+        host.tool = .select
+        host.beginDrag(at: CGPoint(x: 30, y: 30))
+        host.endDrag(at: CGPoint(x: 30, y: 30), isTap: true)
+        host.color = .purple
+        suite.expect(host.annotations[0].color == .purple && host.toolStyles[.rect].color == .purple
+                     && host.toolStyles[.arrow].color == .blue && host.undoStack.count == 2,
+                     "a colour chosen for a picked mark edits it and becomes its tool's own")
+        host.beginDrag(at: CGPoint(x: 210, y: 30))
+        host.endDrag(at: CGPoint(x: 210, y: 30), isTap: true)
+        let pickedSize = host.textSize
+        host.commitText(label.id)
+        host.selectedID = nil
+        host.tool = .text
+        suite.expect(pickedSize == 48 && host.textSize == 24 && host.toolStyles.textSize == 24,
+                     "picking a large caption leaves the text tool's own size alone")
+
+        var styles = ScreenshotSupport.ToolStyles(fallback: .init(color: .orange, stroke: .small))
+        styles[.line] = .init(color: .white, stroke: .large)
+        var restored = ScreenshotSupport.ToolStyles(fallback: .init(color: .orange, stroke: .small))
+        restored.decodeLooks(styles.encodedLooks())
+        var damaged = restored
+        damaged.decodeLooks(#"{"line":{"color":"teal","stroke":"large"},"wand":{"color":"red","stroke":"small"}}"#)
+        suite.expect(restored == styles && restored[.highlight].color == .yellow
+                     && restored[.ellipse] == .init(color: .orange, stroke: .small)
+                     && damaged[.line] == .init(color: .orange, stroke: .small),
+                     "each tool's look is remembered, and an unreadable entry falls back to the tool's default")
+    }
+
     private static func closingWithInlineText(_ suite: TestSuite) {
         let model = Host(image: frame(width: 240, height: 100))
         model.markExported()
@@ -665,6 +739,7 @@ enum ScreenshotCanvasModelTests {
         nudging(suite)
         constrainedDrags(suite)
         stayingInTheTool(suite)
+        rememberingToolStyles(suite)
         let base = ScreenshotCanvasSupportTests.image(width: 40, height: 40)
         let host = Host(image: base)
         let pasted = ScreenshotCanvasSupportTests.image(width: 20, height: 10)

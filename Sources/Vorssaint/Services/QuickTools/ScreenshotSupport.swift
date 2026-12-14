@@ -2469,6 +2469,93 @@ enum ScreenshotSupport {
         }
     }
 
+    /// What each tool draws with next, remembered between captures. Every
+    /// tool keeps its own colour and thickness; the settings only one tool
+    /// has are kept once. Picking a mark only shows its style in the bar;
+    /// choosing a style in the bar is what changes these.
+    struct ToolStyles: Equatable {
+        struct Look: Equatable {
+            var color: ColorID
+            var stroke: StrokeID
+        }
+
+        /// Colour and thickness for a tool nothing was chosen for yet.
+        var fallback: Look
+        private(set) var looks: [Tool: Look] = [:]
+        var textSize: Int
+        var arrowStyle: ArrowStyleID
+        var blurLevel: Int
+        var blurStyle: BlurStyleID
+        var blurTextOnly: Bool
+        var sticker: StickerID
+
+        init(fallback: Look = Look(color: .red, stroke: .medium),
+             textSize: Int = ScreenshotSupport.defaultTextSize,
+             arrowStyle: ArrowStyleID = .filled,
+             blurLevel: Int = BlurStrength.defaultLevel,
+             blurStyle: BlurStyleID = .pixelate,
+             blurTextOnly: Bool = false,
+             sticker: StickerID = .check) {
+            self.fallback = fallback
+            self.textSize = textSize
+            self.arrowStyle = arrowStyle
+            self.blurLevel = blurLevel
+            self.blurStyle = blurStyle
+            self.blurTextOnly = blurTextOnly
+            self.sticker = sticker
+        }
+
+        /// A highlighter starts yellow and a redaction black; every other
+        /// tool starts with the shared fallback.
+        static func defaultLook(for tool: Tool, fallback: Look) -> Look {
+            switch tool {
+            case .highlight: return Look(color: .yellow, stroke: fallback.stroke)
+            case .redact: return Look(color: .black, stroke: fallback.stroke)
+            default: return fallback
+            }
+        }
+
+        subscript(tool: Tool) -> Look {
+            get { looks[tool] ?? Self.defaultLook(for: tool, fallback: fallback) }
+            set { looks[tool] = newValue }
+        }
+
+        /// Everything the style bar shows for a tool before a mark is picked.
+        func barStyle(for tool: Tool) -> SelectionStyle {
+            SelectionStyle(color: self[tool].color, stroke: self[tool].stroke,
+                           arrowStyle: arrowStyle, textSize: textSize,
+                           blurLevel: blurLevel, blurStyle: blurStyle,
+                           blurTextOnly: blurTextOnly)
+        }
+
+        /// Only the colours and thicknesses go in the JSON; the one-tool
+        /// settings keep their own defaults.
+        func encodedLooks() -> String {
+            let object = Dictionary(uniqueKeysWithValues: looks.map { tool, look in
+                (tool.rawValue, ["color": look.color.rawValue, "stroke": look.stroke.rawValue])
+            })
+            guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+            else { return "" }
+            return String(data: data, encoding: .utf8) ?? ""
+        }
+
+        /// Unknown tools and values are dropped, so a later version's or a
+        /// damaged entry falls back to the tool's default.
+        mutating func decodeLooks(_ raw: String?) {
+            looks = [:]
+            guard let data = raw?.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: [String: String]]
+            else { return }
+            for (rawTool, values) in object {
+                guard let tool = Tool(rawValue: rawTool),
+                      let color = ColorID(rawValue: values["color"] ?? ""),
+                      let stroke = StrokeID(rawValue: values["stroke"] ?? "")
+                else { continue }
+                looks[tool] = Look(color: color, stroke: stroke)
+            }
+        }
+    }
+
     /// Which way a selected annotation moves through the drawing order.
     enum LayerMove {
         case forward, backward
