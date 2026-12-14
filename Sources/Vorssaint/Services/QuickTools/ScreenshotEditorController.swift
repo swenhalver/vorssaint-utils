@@ -364,7 +364,8 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         self.scale = scale
         let defaults = UserDefaults.standard
         let startingTool = ScreenshotSupport.Tool.startingTool(
-            remembered: defaults.string(forKey: DefaultsKey.screenshotLastTool))
+            remembered: defaults.string(forKey: DefaultsKey.screenshotLastTool),
+            hiddenRaw: defaults.string(forKey: DefaultsKey.screenshotHiddenTools))
         tool = startingTool
         // The colour and thickness last used by any tool, before each tool
         // kept its own, start every tool nothing was chosen for yet.
@@ -2156,11 +2157,12 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
         let orderRaw = UserDefaults.standard.string(forKey: DefaultsKey.screenshotToolOrder)
         let bindingsRaw = UserDefaults.standard.string(forKey: DefaultsKey.screenshotToolShortcuts)
         let enabled = UserDefaults.standard.bool(forKey: DefaultsKey.screenshotToolShortcutsEnabled)
+        let hiddenRaw = UserDefaults.standard.string(forKey: DefaultsKey.screenshotHiddenTools)
         let number = event.characters?.first.flatMap { Int(String($0)) }
         if let tool = ScreenshotSupport.Tool.shortcutTool(
             keyCode: Int64(key), modifiers: GlobalShortcutModifiers(eventFlags: flags),
             number: number, orderRaw: orderRaw, bindingsRaw: bindingsRaw, enabled: enabled,
-            capsLockOn: flags.contains(.capsLock)) {
+            capsLockOn: flags.contains(.capsLock), hiddenRaw: hiddenRaw) {
             model.tool = tool
             return true
         }

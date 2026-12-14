@@ -29,6 +29,7 @@ struct ScreenshotEditorView: View {
     @AppStorage(DefaultsKey.screenshotToolOrder) private var toolOrderRaw =
         ScreenshotSupport.Tool.defaultOrderStorage
     @AppStorage(DefaultsKey.screenshotToolShortcuts) private var bindingsRaw = ""
+    @AppStorage(DefaultsKey.screenshotHiddenTools) private var hiddenToolsRaw = ""
     @AppStorage(DefaultsKey.screenshotToolShortcutsEnabled) private var toolShortcutsEnabled = true
     @AppStorage(DefaultsKey.screenshotSharingEnabled) private var sharingEnabled = true
     @AppStorage(DefaultsKey.shelfEnabled) private var shelfEnabled = false
@@ -75,6 +76,11 @@ struct ScreenshotEditorView: View {
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: model.backdropStyle)
         .onChange(of: model.tool) { old, new in
             if old == .expandCanvas, new != .expandCanvas { expansionDragZoom = nil }
+        }
+        .onChange(of: hiddenToolsRaw) { _, hidden in
+            // Unticking the active tool in Editor tools leaves Select in hand.
+            let tool = ScreenshotSupport.Tool.visible(model.tool, hiddenRaw: hidden)
+            if tool != model.tool { selectTool(tool) }
         }
         .onChange(of: model.commandHeld) { _, _ in
             // Command turns the pointer into Select without a move to show it.
@@ -751,7 +757,7 @@ struct ScreenshotEditorView: View {
     // MARK: - Tool rail
 
     private var orderedTools: [ScreenshotSupport.Tool] {
-        ScreenshotSupport.Tool.ordered(from: toolOrderRaw)
+        ScreenshotSupport.Tool.railTools(orderRaw: toolOrderRaw, hiddenRaw: hiddenToolsRaw)
     }
 
     private var toolRail: some View {
@@ -812,7 +818,7 @@ struct ScreenshotEditorView: View {
         let isHovered = hoveredTool == tool
         let shortcutLabel = ScreenshotSupport.Tool.shortcutLabel(
             for: tool, orderRaw: toolOrderRaw, bindingsRaw: bindingsRaw, enabled: toolShortcutsEnabled,
-            capsLockOn: keyboard.capsLockOn)
+            capsLockOn: keyboard.capsLockOn, hiddenRaw: hiddenToolsRaw)
         return Button {
             selectTool(tool)
         } label: {

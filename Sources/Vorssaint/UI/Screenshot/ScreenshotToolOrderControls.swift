@@ -3,17 +3,26 @@
 
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// Reusable controls for screenshot tool order and shortcut assignments.
+/// Reusable controls for screenshot tool order, rail visibility and
+/// shortcut assignments. Rows are reordered by dragging; the checkbox at the
+/// start of a row puts the tool on the editor's rail or takes it off.
 struct ScreenshotToolOrderControls: View {
+    static let reorderType = UTType(exportedAs: "com.vorssaint.utils.screenshot-tool.reorder")
     @ObservedObject private var l10n = L10n.shared
     @Binding var orderRaw: String
     @Binding var shortcutsEnabled: Bool
     var showsTitle = true
     @AppStorage(DefaultsKey.screenshotToolShortcuts) private var bindingsRaw = ""
+    @AppStorage(DefaultsKey.screenshotHiddenTools) private var hiddenRaw = ""
     @State private var recordingTool: ScreenshotSupport.Tool?
     @State private var errorText: String?
+    @State private var dragging: ScreenshotSupport.Tool?
+    /// Where the dragged row would land, as an offset into `orderedTools`.
+    @State private var dropOffset: Int?
     @StateObject private var keyboard = ScreenshotShortcutContext()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var strings: ScreenshotFeatureStrings {
         FeatureStrings.screenshot(l10n.language)
@@ -41,13 +50,25 @@ struct ScreenshotToolOrderControls: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(spacing: 2) {
-                ForEach(orderedTools, id: \.self) { tool in
+                ForEach(Array(orderedTools.enumerated()), id: \.element) { index, tool in
                     toolRow(tool)
+                        .overlay(alignment: .top) {
+                            insertionLine(visible: dropOffset == index).offset(y: -2)
+                        }
+                        .overlay(alignment: .bottom) {
+                            insertionLine(visible: index == orderedTools.count - 1
+                                          && dropOffset == orderedTools.count).offset(y: 2)
+                        }
+                        .onDrop(of: [Self.reorderType], delegate: ScreenshotToolDropDelegate(
+                            index: index, tool: tool, orderRaw: orderRaw,
+                            dragging: $dragging, dropOffset: $dropOffset, drop: drop))
                     if tool != orderedTools.last {
-                        Divider().padding(.leading, 28)
+                        Divider().padding(.leading, 50)
                     }
                 }
             }
+            .onDrop(of: [Self.reorderType], delegate: ScreenshotToolDragCleanupDelegate(
+                dragging: $dragging, dropOffset: $dropOffset))
 
             Text(errorText ?? (recordingTool == nil ? " "
                 : ShortcutRecordingCaption.text(l10n.s, canClear: true)))
@@ -62,26 +83,92 @@ struct ScreenshotToolOrderControls: View {
                 Button(l10n.s.shortcutReset) {
                     orderRaw = ScreenshotSupport.Tool.defaultOrderStorage
                     bindingsRaw = ""
+                    hiddenRaw = ""
                     errorText = nil
                 }
-                .disabled(orderRaw == ScreenshotSupport.Tool.defaultOrderStorage && bindingsRaw.isEmpty)
+                .disabled(orderRaw == ScreenshotSupport.Tool.defaultOrderStorage && bindingsRaw.isEmpty
+                          && ScreenshotSupport.Tool.hiddenTools(from: hiddenRaw).isEmpty)
             }
         }
         .onChange(of: l10n.language) { _, _ in errorText = nil }
         .onAppear { keyboard.start() }
-        .onDisappear { keyboard.stop() }
+        .onDisappear {
+            keyboard.stop()
+            dragging = nil
+            dropOffset = nil
+        }
+    }
+
+    private func insertionLine(visible: Bool) -> some View {
+        Capsule()
+            .fill(Color.accentColor)
+            .frame(height: 2)
+            .padding(.leading, 24)
+            .opacity(visible ? 1 : 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private func isHidden(_ tool: ScreenshotSupport.Tool) -> Bool {
+        ScreenshotSupport.Tool.hiddenTools(from: hiddenRaw).contains(tool)
+    }
+
+    private func showsOnRail(_ tool: ScreenshotSupport.Tool) -> Binding<Bool> {
+        Binding(get: { !isHidden(tool) }, set: { shown in
+            hiddenRaw = ScreenshotSupport.Tool.settingHidden(!shown, for: tool, hiddenRaw: hiddenRaw)
+        })
+    }
+
+    private func dragProvider(_ tool: ScreenshotSupport.Tool) -> NSItemProvider {
+        dragging = tool
+        dropOffset = nil
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: Self.reorderType.identifier,
+                                            visibility: .ownProcess) { completion in
+            completion(Data(tool.rawValue.utf8), nil)
+            return nil
+        }
+        return provider
+    }
+
+    private func drop(_ tool: ScreenshotSupport.Tool, at offset: Int) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.14)) {
+            orderRaw = ScreenshotSupport.Tool.moving(tool, toOffset: offset, orderRaw: orderRaw)
+        }
     }
 
     private func toolRow(_ tool: ScreenshotSupport.Tool) -> some View {
         let index = orderedTools.firstIndex(of: tool) ?? 0
+        let hidden = isHidden(tool)
+        let title = tool.screenshotTitle(strings)
 
         return HStack(spacing: 7) {
-            Image(systemName: tool.screenshotSymbolName)
-                .foregroundStyle(.secondary)
-                .frame(width: 20)
-            Text(tool.screenshotTitle(strings))
-                .lineLimit(1)
-            Spacer(minLength: 4)
+            Toggle(isOn: showsOnRail(tool)) { Text(title) }
+                .labelsHidden()
+                .toggleStyle(.checkbox)
+                .disabled(!tool.canHideFromRail)
+                .help(strings.toolShowOnRail)
+                .accessibilityLabel(title + ": " + strings.toolShowOnRail)
+
+            HStack(spacing: 7) {
+                Image(systemName: tool.screenshotSymbolName)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20)
+                Text(title)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+            }
+            .opacity(hidden ? 0.4 : 1)
+            .contentShape(Rectangle())
+            .modifier(ScreenshotToolDragHandle(provider: { dragProvider(tool) }))
+            // Dragging has a keyboard and VoiceOver equivalent on the name.
+            .accessibilityElement(children: .combine)
+            .accessibilityAction(named: movementStrings.moveUp) {
+                if index > 0 { drop(tool, at: index - 1) }
+            }
+            .accessibilityAction(named: movementStrings.moveDown) {
+                if index < orderedTools.count - 1 { drop(tool, at: index + 2) }
+            }
 
             Group {
                 if ScreenshotSupport.Tool.bindings(from: bindingsRaw)[tool] != nil {
@@ -100,37 +187,27 @@ struct ScreenshotToolOrderControls: View {
                     }
                     .buttonStyle(.plain)
                     .help(l10n.s.shortcutReset)
-                    .accessibilityLabel(tool.screenshotTitle(strings) + ": " + l10n.s.shortcutReset)
+                    .accessibilityLabel(title + ": " + l10n.s.shortcutReset)
                 } else {
                     Color.clear.frame(width: 20, height: 22)
                 }
             }
+            .opacity(hidden ? 0.4 : 1)
 
             shortcutRecorder(for: tool)
-                .opacity(shortcutsEnabled ? 1 : 0.48)
+                .opacity(hidden ? 0.4 : shortcutsEnabled ? 1 : 0.48)
 
-            Button {
-                move(tool, by: -1)
-            } label: {
-                Image(systemName: "chevron.up")
-                    .frame(width: 20, height: 22)
-            }
-            .buttonStyle(.borderless)
-            .disabled(index == 0)
-            .accessibilityLabel(movementStrings.moveUp)
-
-            Button {
-                move(tool, by: 1)
-            } label: {
-                Image(systemName: "chevron.down")
-                    .frame(width: 20, height: 22)
-            }
-            .buttonStyle(.borderless)
-            .disabled(index == orderedTools.count - 1)
-            .accessibilityLabel(movementStrings.moveDown)
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .frame(width: 18, height: 22)
+                .contentShape(Rectangle())
+                .modifier(ScreenshotToolDragHandle(provider: { dragProvider(tool) }))
+                .accessibilityHidden(true)
         }
         .frame(minHeight: 26)
         .contentShape(Rectangle())
+        .opacity(dragging == tool && dropOffset != nil ? 0.45 : 1)
     }
 
     private func shortcutRecorder(for tool: ScreenshotSupport.Tool) -> some View {
@@ -163,17 +240,6 @@ struct ScreenshotToolOrderControls: View {
             .accessibilityLabel(tool.screenshotTitle(strings))
     }
 
-    private func move(_ tool: ScreenshotSupport.Tool, by offset: Int) {
-        var order = orderedTools
-        guard let index = order.firstIndex(of: tool) else { return }
-        let destination = index + offset
-        guard order.indices.contains(destination) else { return }
-        withAnimation(.easeInOut(duration: 0.14)) {
-            order.swapAt(index, destination)
-            persist(order)
-        }
-    }
-
     /// A digit moves the tool and skips every conflict check. Anything else
     /// has to be free before it is saved; a rejection leaves the previous
     /// binding in place and says who owns the key.
@@ -202,14 +268,99 @@ struct ScreenshotToolOrderControls: View {
             return
         }
         let assignment = ScreenshotSupport.Tool.assigningBinding(
-            shortcut, digit: digit, to: tool, orderRaw: orderRaw, bindingsRaw: bindingsRaw)
+            shortcut, digit: digit, to: tool, orderRaw: orderRaw, bindingsRaw: bindingsRaw,
+            hiddenRaw: hiddenRaw)
         orderRaw = assignment.orderRaw
         bindingsRaw = assignment.bindingsRaw
         errorText = nil
     }
+}
 
-    private func persist(_ order: [ScreenshotSupport.Tool]) {
-        orderRaw = order.map(\.rawValue).joined(separator: ",")
+/// The parts of a row that pick it up: the icon and name, and the grip at
+/// the trailing edge. The checkbox and shortcut field keep their clicks.
+private struct ScreenshotToolDragHandle: ViewModifier {
+    let provider: () -> NSItemProvider
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .onDrag(provider)
+            .onHover { inside in
+                guard inside != hovering else { return }
+                hovering = inside
+                if inside { NSCursor.openHand.push() } else { NSCursor.pop() }
+            }
+            .onDisappear {
+                if hovering { NSCursor.pop() }
+                hovering = false
+            }
+    }
+}
+
+/// Each row splits into a top and a bottom half: hovering the top half
+/// drops before the row, the bottom half after it.
+private struct ScreenshotToolDropDelegate: DropDelegate {
+    let index: Int
+    let tool: ScreenshotSupport.Tool
+    let orderRaw: String
+    @Binding var dragging: ScreenshotSupport.Tool?
+    @Binding var dropOffset: Int?
+    let drop: (ScreenshotSupport.Tool, Int) -> Void
+
+    private static let rowHeight: CGFloat = 26
+
+    private func offset(for info: DropInfo) -> Int {
+        info.location.y < Self.rowHeight / 2 ? index : index + 1
+    }
+
+    private func update(_ info: DropInfo) {
+        guard let dragging else { return }
+        let offset = offset(for: info)
+        let target = ScreenshotSupport.Tool.dropChangesOrder(dragging, toOffset: offset, orderRaw: orderRaw)
+            ? offset : nil
+        if dropOffset != target { dropOffset = target }
+    }
+
+    func validateDrop(info: DropInfo) -> Bool { dragging != nil }
+
+    func dropEntered(info: DropInfo) { update(info) }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        update(info)
+        return DropProposal(operation: dragging == nil ? .forbidden : .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        defer {
+            dragging = nil
+            dropOffset = nil
+        }
+        guard let dragging else { return false }
+        let offset = offset(for: info)
+        if ScreenshotSupport.Tool.dropChangesOrder(dragging, toOffset: offset, orderRaw: orderRaw) {
+            drop(dragging, offset)
+        }
+        return true
+    }
+}
+
+/// Catches drops between rows (dividers, padding) so a cancelled or missed
+/// drop never leaves the insertion line behind.
+private struct ScreenshotToolDragCleanupDelegate: DropDelegate {
+    @Binding var dragging: ScreenshotSupport.Tool?
+    @Binding var dropOffset: Int?
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: dragging == nil ? .forbidden : .move)
+    }
+
+    func dropExited(info: DropInfo) { dropOffset = nil }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let handled = dragging != nil
+        dragging = nil
+        dropOffset = nil
+        return handled
     }
 }
 
