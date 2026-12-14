@@ -426,11 +426,15 @@ def main():
               "    func selectedAnnotationOwns(", "    private func selectExistingAnnotation(",
               "    private func beginSelectDrag(", "    private func finishSelectDrag(",
               "    private func syncControls(", "    func wordIndex(",
-              "    func duplicateSelected()", "    private func insertMark(",
+              "    func duplicateSelected()", "    private func insertMarks(",
               "    func nudgeSelected(", "    private func registerCoalescedUndo(",
               "    func dragModifiersChanged(", "    private func showToolStyle()",
-              "    private func showStyle(", "    private var styleTarget:",
-              "    private func applyStyleToSelection()", "    private func applyBlurToSelection()",
+              "    private func showStyle(", "    private var styleTargets:", "    private enum StyleField {",
+              "    private var selectedIndexes:", "    private func copySelectionInPlace()",
+              "    private func selectGroup(", "    private func toggleSelection(", "    func selectAll()",
+              "    func marks(touching", "    func deleteSelected()", "    func copySelectedMark()",
+              "    func pasteCopiedMark(", "    var hasCopiedMark:", "    func selectForContextMenu(",
+              "    private func applyStyleToSelection(", "    private func applyBlurToSelection(",
               "    private func applyStickerToSelection()", "    var canvasLook:",
               "    private func lookDidChange(", "    func sliderEditingChanged("])
           + declaration(editor, "    private func continueSelectDrag(").replace("private func", "func", 1)

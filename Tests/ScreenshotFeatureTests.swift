@@ -2928,8 +2928,8 @@ enum ScreenshotFeatureTests {
                 && screenshotEditorSource.contains("self.textRuns = merged.runs")
                 && screenshotEditorSource.contains("reads.append(nil)"),
                "the editor publishes the merged words and runs, and marks a band recognition failed on")
-        suite.expect(screenshotEditorSource.contains("annotations[index].blurStyle = blurStyle")
-                && screenshotEditorSource.contains("annotations[index].blurTextOnly = blurTextOnly")
+        suite.expect(screenshotEditorSource.contains("annotations[change.index].blurStyle = change.style")
+                && screenshotEditorSource.contains("annotations[change.index].blurTextOnly = blurTextOnly")
                 && screenshotEditorSource.contains("blurLevel: toolStyles.blurLevel, blurStyle: toolStyles.blurStyle,")
                 && screenshotEditorSource.contains("blurTextOnly: toolStyles.blurTextOnly)"),
                "new and picked blur areas take the chosen style and text only choice")
@@ -2956,8 +2956,7 @@ enum ScreenshotFeatureTests {
                 && ScreenshotSupport.steppedTextSize(from: 96, up: true) == nil
                 && ScreenshotSupport.steppedTextSize(from: 10, up: false) == nil,
                "the size buttons step through the presets and stop at the ends")
-        suite.expect(screenshotEditorSource.contains("let strokeChanged = usesStroke && annotations[index].stroke != stroke")
-                && screenshotEditorSource.contains("if usesStroke { annotations[index].stroke = stroke }"),
+        suite.expect(screenshotEditorSource.contains("case .stroke: return style.stroke != nil && mark.stroke != stroke"),
                "picking text or a highlight never records a thickness edit it has no control for")
         let screenshotEditorViewSource = (try? String(
             contentsOfFile: "Sources/Vorssaint/UI/Screenshot/ScreenshotEditorView.swift",

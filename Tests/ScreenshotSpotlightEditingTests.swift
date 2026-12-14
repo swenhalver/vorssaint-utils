@@ -32,6 +32,7 @@ enum ScreenshotSpotlightEditingTests {
         var tool: ScreenshotSupport.Tool = .spotlight
         var annotations: [ScreenshotSupport.Annotation] = []
         var selectedID: UUID?
+        var selectedIDs: Set<UUID> = []
         var draftID: UUID?
         let scale: CGFloat = 1
         let imageSize = CGSize(width: 200, height: 100)

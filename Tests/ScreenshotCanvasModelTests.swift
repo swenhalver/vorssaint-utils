@@ -21,6 +21,12 @@ enum ScreenshotCanvasModelTests {
         var imageSize: CGSize { CGSize(width: baseImage.width, height: baseImage.height) }
         var annotations: [ScreenshotSupport.Annotation] = []
         var selectedID: UUID?
+        var selectedIDs: Set<UUID> = []
+        var marqueeRect: CGRect?
+        var marqueeBase: Set<UUID>?
+        var pressedID: UUID?
+        var moveOrigins: [ScreenshotSupport.Annotation] = []
+        static var copiedMarks: (annotations: [ScreenshotSupport.Annotation], changeCount: Int)?
         var draftID: UUID?
         var editingSelectedAnnotation = false
         var color: ScreenshotSupport.ColorID = .red
@@ -583,6 +589,113 @@ enum ScreenshotCanvasModelTests {
                      "a block caption paints its colour behind the letters, an outline one white letters edged dark")
     }
 
+    private static func pickingSeveral(_ suite: TestSuite) {
+        let host = Host(image: frame(width: 400, height: 400))
+        let box = ScreenshotSupport.Annotation(tool: .rect, rect: CGRect(x: 10, y: 10, width: 60, height: 40))
+        let arrow = ScreenshotSupport.Annotation(tool: .arrow, points: [CGPoint(x: 100, y: 100),
+                                                                      CGPoint(x: 160, y: 100)], color: .blue)
+        var label = ScreenshotSupport.Annotation(tool: .text, text: "Hi", textSize: 30)
+        label.rect = CGRect(x: 200, y: 200, width: 40, height: 20)
+        let one = ScreenshotSupport.Annotation(tool: .counter, rect: CGRect(x: 300, y: 300, width: 0, height: 0),
+                                               number: 1)
+        let two = ScreenshotSupport.Annotation(tool: .counter, rect: CGRect(x: 350, y: 350, width: 0, height: 0),
+                                               number: 2)
+        host.annotations = [box, arrow, label, one, two]
+        func mark(_ id: UUID) -> ScreenshotSupport.Annotation? { host.annotations.first { $0.id == id } }
+        func click(_ point: CGPoint, shift: Bool = false) {
+            host.beginDrag(at: point, copying: shift)
+            host.endDrag(at: point, isTap: true)
+        }
+        func drag(_ from: CGPoint, _ to: CGPoint, shift: Bool = false) {
+            host.beginDrag(at: from, copying: shift)
+            host.continueDrag(to: to)
+            host.endDrag(at: to, isTap: false)
+        }
+
+        host.beginDrag(at: CGPoint(x: 1, y: 1))
+        host.continueDrag(to: CGPoint(x: 170, y: 120))
+        let marqueeShown = host.marqueeRect == CGRect(x: 1, y: 1, width: 169, height: 119)
+        host.endDrag(at: CGPoint(x: 170, y: 120), isTap: false)
+        suite.expect(marqueeShown && host.marqueeRect == nil && host.selectedIDs == [box.id, arrow.id]
+                     && host.selectedID == arrow.id && host.undoStack.isEmpty,
+                     "a drag on empty canvas draws a marquee that picks every mark it touches")
+        click(CGPoint(x: 220, y: 210), shift: true)
+        let added = host.selectedIDs
+        click(CGPoint(x: 40, y: 30), shift: true)
+        suite.expect(added == [box.id, arrow.id, label.id] && host.selectedIDs == [arrow.id, label.id]
+                     && host.editingTextID == nil,
+                     "a Shift-click adds a mark to the picked ones or drops it")
+
+        drag(CGPoint(x: 130, y: 100), CGPoint(x: 140, y: 110))
+        suite.expect(mark(arrow.id)?.points == [CGPoint(x: 110, y: 110), CGPoint(x: 170, y: 110)]
+                     && mark(label.id)?.rect.origin == CGPoint(x: 210, y: 210)
+                     && mark(box.id)?.rect.origin == CGPoint(x: 10, y: 10)
+                     && host.undoStack.count == 1 && host.selectedIDs == [arrow.id, label.id],
+                     "dragging one picked mark moves the whole group as one undo step")
+        host.nudgeSelected(by: CGVector(dx: 1, dy: 0), now: 50)
+        suite.expect(mark(arrow.id)?.points[0] == CGPoint(x: 111, y: 110)
+                     && mark(label.id)?.rect.minX == 211 && host.undoStack.count == 2,
+                     "an arrow key nudges the whole group")
+        host.color = .green
+        suite.expect(mark(arrow.id)?.color == .green && mark(label.id)?.color == .green
+                     && mark(label.id)?.textSize == 30 && mark(box.id)?.color == .red
+                     && host.undoStack.count == 3,
+                     "a colour reaches every picked mark in one step and leaves the rest of their style alone")
+
+        drag(CGPoint(x: 231, y: 220), CGPoint(x: 231, y: 260), shift: true)
+        let copies = host.selectedIDs
+        suite.expect(host.annotations.count == 7 && copies.count == 2 && copies.isDisjoint(with: [arrow.id, label.id])
+                     && mark(label.id)?.rect.minY == 210 && mark(arrow.id)?.points[0].y == 110
+                     && host.annotations.filter { copies.contains($0.id) }.map(\.bounds.minY) == [150, 250]
+                     && host.undoStack.count == 4,
+                     "a Shift-drag on a picked mark copies the whole group and moves the copies")
+        host.deleteSelected()
+        suite.expect(host.annotations.map(\.id) == [box.id, arrow.id, label.id, one.id, two.id]
+                     && host.selectedIDs.isEmpty && host.undoStack.count == 5,
+                     "Delete removes every picked mark as one step")
+
+        host.selectAll()
+        suite.expect(host.selectedIDs.count == 5, "⌘A picks every mark")
+        host.duplicateSelected()
+        suite.expect(host.annotations.count == 10 && host.selectedIDs.count == 5
+                     && host.annotations.filter { $0.tool == .counter }.map(\.number) == [1, 2, 3, 4]
+                     && host.undoStack.count == 6,
+                     "Duplicate copies the whole group in one step and counters number on")
+        host.undo()
+        host.selectAll()
+        click(CGPoint(x: 40, y: 30))
+        suite.expect(host.selectedIDs == [box.id] && host.selectedID == box.id,
+                     "a plain click on one picked mark picks it alone")
+        drag(CGPoint(x: 300, y: 300), CGPoint(x: 320, y: 300), shift: true)
+        suite.expect(host.annotations.count == 6 && host.selectedIDs.count == 1
+                     && !host.selectedIDs.contains(one.id) && mark(box.id)?.rect.minX == 10
+                     && host.annotations.filter { $0.tool == .counter }.map(\.number) == [1, 2, 3],
+                     "a Shift-drag on an unpicked mark copies just that mark")
+        host.undo()
+
+        drag(CGPoint(x: 1, y: 1), CGPoint(x: 180, y: 120))
+        host.copySelectedMark()
+        suite.expect(host.pasteCopiedMark(at: CGPoint(x: 300, y: 100)) && host.annotations.count == 7
+                     && host.selectedIDs.count == 2 && host.selectedIDs.isDisjoint(with: [box.id, arrow.id]),
+                     "copied marks paste together and are picked")
+        host.undo()
+        drag(CGPoint(x: 1, y: 1), CGPoint(x: 180, y: 120))
+        host.nudgeSelected(by: CGVector(dx: 0, dy: 1), now: 200)
+        host.undo()
+        suite.expect(host.selectedIDs == [box.id, arrow.id], "undo keeps a picked group picked")
+
+        host.selectedID = nil
+        host.tool = .rect
+        host.commandHeld = true
+        drag(CGPoint(x: 1, y: 1), CGPoint(x: 80, y: 60))
+        host.commandHeld = false
+        suite.expect(host.selectedIDs == [box.id] && host.annotations.count == 5 && host.tool == .rect,
+                     "with Command held a drawing tool draws a marquee instead of a shape")
+        suite.expect(host.marks(touching: CGRect(x: 120, y: 100, width: 10, height: 20)).contains(arrow.id)
+                     && !host.marks(touching: CGRect(x: 100, y: 115, width: 60, height: 20)).contains(arrow.id),
+                     "a marquee picks a line it crosses and not one it only boxes")
+    }
+
     private static func closingWithInlineText(_ suite: TestSuite) {
         let model = Host(image: frame(width: 240, height: 100))
         model.markExported()
@@ -879,6 +992,7 @@ enum ScreenshotCanvasModelTests {
         rememberingToolStyles(suite)
         undoingTheLook(suite)
         styledCaptions(suite)
+        pickingSeveral(suite)
         let base = ScreenshotCanvasSupportTests.image(width: 40, height: 40)
         let host = Host(image: base)
         let pasted = ScreenshotCanvasSupportTests.image(width: 20, height: 10)
@@ -1076,7 +1190,7 @@ enum ScreenshotCanvasModelTests {
         let pasted = host.annotations.first?.rect ?? .zero
         suite.expect(pasted == CGRect(x: 4, y: 10, width: 31, height: 20) && exported() == source,
                      "a paste centered on an odd size difference sits on whole pixels and exports pixel for pixel: \(pasted)")
-        host.moveOrigin = pasted
+        host.pressedID = host.selectedID
         host.dragStart = CGPoint(x: 10, y: 10)
         host.continueSelectDrag(to: CGPoint(x: 12.3, y: 13.7))
         let moved = host.annotations.first?.rect ?? .zero

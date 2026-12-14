@@ -3164,6 +3164,24 @@ enum ScreenshotSupport {
         }
     }
 
+    /// Whether a segment touches a box: an end inside it, or a crossing of
+    /// one of its edges. A marquee picks lines and strokes this way.
+    static func segment(_ start: CGPoint, _ end: CGPoint, intersects rect: CGRect) -> Bool {
+        let box = rect.standardized
+        if box.contains(start) || box.contains(end) { return true }
+        func cross(_ o: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+            (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+        }
+        func crosses(_ p1: CGPoint, _ p2: CGPoint) -> Bool {
+            let d1 = cross(p1, p2, start), d2 = cross(p1, p2, end)
+            let d3 = cross(start, end, p1), d4 = cross(start, end, p2)
+            return (d1 > 0) != (d2 > 0) && (d3 > 0) != (d4 > 0)
+        }
+        let corners = [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY),
+                       CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: box.minX, y: box.maxY)]
+        return (0..<4).contains { crosses(corners[$0], corners[($0 + 1) % 4]) }
+    }
+
     /// Distance from a point to a segment, for hit-testing lines and arrows.
     static func distance(from point: CGPoint, toSegment start: CGPoint, _ end: CGPoint) -> CGFloat {
         let dx = end.x - start.x

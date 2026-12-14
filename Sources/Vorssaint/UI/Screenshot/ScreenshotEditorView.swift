@@ -609,37 +609,58 @@ struct ScreenshotEditorView: View {
 
     // MARK: - Selection and crop chrome
 
+    /// A dashed outline on every picked mark, with grips only on a mark
+    /// picked alone, and the marquee while one is drawn.
     private func drawSelectionChrome(_ cg: CGContext) {
-        guard let selectedID = model.selectedID,
-              let selected = model.annotations.first(where: { $0.id == selectedID })
-        else { return }
         let scale = model.scale
-        cg.setStrokeColor(CGColor(srgbRed: 0.04, green: 0.52, blue: 1, alpha: 0.9))
-        cg.setLineWidth(1.5 * scale)
-        cg.setLineDash(phase: 0, lengths: [4 * scale, 3 * scale])
-        if selected.points.count >= 2, selected.tool != .freehand {
-            for point in selected.points.prefix(2) {
-                cg.setFillColor(CGColor(gray: 1, alpha: 1))
-                let handle = CGRect(x: point.x - 4 * scale, y: point.y - 4 * scale,
-                                    width: 8 * scale, height: 8 * scale)
-                cg.fillEllipse(in: handle)
-                cg.strokeEllipse(in: handle)
-            }
-            return
+        let accent = CGColor(srgbRed: 0.04, green: 0.52, blue: 1, alpha: 0.9)
+        if let marquee = model.marqueeRect {
+            cg.saveGState()
+            cg.setFillColor(CGColor(srgbRed: 0.04, green: 0.52, blue: 1, alpha: 0.12))
+            cg.fill(marquee)
+            cg.setStrokeColor(accent)
+            cg.setLineWidth(1 * scale)
+            cg.setLineDash(phase: 0, lengths: [4 * scale, 3 * scale])
+            cg.stroke(marquee)
+            cg.restoreGState()
         }
-        let box = selected.tool == .counter
-            ? counterBox(selected)
-            : selected.rect.insetBy(dx: -3 * scale, dy: -3 * scale)
-        cg.stroke(box)
-        cg.setLineDash(phase: 0, lengths: [])
-        if selected.tool.resizesWithHandles {
-            for handle in ScreenshotSupport.Handle.allCases {
-                let position = handle.position(in: selected.rect)
-                let dot = CGRect(x: position.x - 3.5 * scale, y: position.y - 3.5 * scale,
-                                 width: 7 * scale, height: 7 * scale)
-                cg.setFillColor(CGColor(gray: 1, alpha: 1))
-                cg.fillEllipse(in: dot)
-                cg.strokeEllipse(in: dot)
+        let picked = model.annotations.filter { model.selectedIDs.contains($0.id) }
+        let alone = picked.count == 1
+        for selected in picked {
+            cg.saveGState()
+            cg.setStrokeColor(accent)
+            cg.setLineWidth(1.5 * scale)
+            cg.setLineDash(phase: 0, lengths: [4 * scale, 3 * scale])
+            defer { cg.restoreGState() }
+            if selected.points.count >= 2, selected.tool != .freehand {
+                if alone {
+                    for point in selected.points.prefix(2) {
+                        cg.setFillColor(CGColor(gray: 1, alpha: 1))
+                        let handle = CGRect(x: point.x - 4 * scale, y: point.y - 4 * scale,
+                                            width: 8 * scale, height: 8 * scale)
+                        cg.fillEllipse(in: handle)
+                        cg.strokeEllipse(in: handle)
+                    }
+                } else {
+                    cg.stroke(selected.bounds.insetBy(dx: -4 * scale, dy: -4 * scale))
+                }
+                continue
+            }
+            let box = selected.tool == .counter
+                ? counterBox(selected)
+                : (selected.tool == .freehand ? selected.bounds : selected.rect)
+                    .insetBy(dx: -3 * scale, dy: -3 * scale)
+            cg.stroke(box)
+            cg.setLineDash(phase: 0, lengths: [])
+            if alone, selected.tool.resizesWithHandles {
+                for handle in ScreenshotSupport.Handle.allCases {
+                    let position = handle.position(in: selected.rect)
+                    let dot = CGRect(x: position.x - 3.5 * scale, y: position.y - 3.5 * scale,
+                                     width: 7 * scale, height: 7 * scale)
+                    cg.setFillColor(CGColor(gray: 1, alpha: 1))
+                    cg.fillEllipse(in: dot)
+                    cg.strokeEllipse(in: dot)
+                }
             }
         }
     }
@@ -1091,7 +1112,7 @@ struct ScreenshotEditorView: View {
     /// Each direction dims on its own once the shape reaches that end, so the
     /// buttons never offer a move that would do nothing.
     private func canMoveSelected(_ move: ScreenshotSupport.LayerMove) -> Bool {
-        guard let selectedID = model.selectedID else { return false }
+        guard let selectedID = model.selectedID, model.selectedIDs.count == 1 else { return false }
         return ScreenshotSupport.canReorder(model.annotations, moving: selectedID, move)
     }
 
