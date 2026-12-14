@@ -442,10 +442,10 @@ struct ScreenshotEditorView: View {
                     model.beginDrag(at: imagePoint(from: value.startLocation, zoom: zoom),
                                     copying: NSEvent.modifierFlags.contains(.shift))
                     if value.location != value.startLocation {
-                        model.continueDrag(to: point)
+                        model.continueDrag(to: point, modifiers: Self.dragModifiers)
                     }
                 } else {
-                    model.continueDrag(to: point)
+                    model.continueDrag(to: point, modifiers: Self.dragModifiers)
                 }
                 drag.update(to: value.location)
             }
@@ -468,6 +468,13 @@ struct ScreenshotEditorView: View {
                     }
                 }
             }
+    }
+
+    /// Shift and Option as they are now, not as they were at the press.
+    private static var dragModifiers: ScreenshotSupport.DragModifiers {
+        let flags = NSEvent.modifierFlags
+        return ScreenshotSupport.DragModifiers(shift: flags.contains(.shift),
+                                               option: flags.contains(.option))
     }
 
     private func imagePoint(from viewPoint: CGPoint, zoom: CGFloat) -> CGPoint {

@@ -67,6 +67,8 @@ enum ScreenshotCanvasModelTests {
         var moveOrigin: CGRect = .zero
         var movePoints: [CGPoint] = []
         var undoCoalescing: (key: String, time: TimeInterval)?
+        var lastDragPoint: CGPoint?
+        var dragModifiers = ScreenshotSupport.DragModifiers()
         static let undoCoalescingInterval: TimeInterval = 1
         var readoutFlashes = 0
         func flashPositionReadout() { readoutFlashes += 1 }
@@ -239,6 +241,77 @@ enum ScreenshotCanvasModelTests {
                      "arrow keys can never become tool shortcuts")
         suite.expect(ScreenshotSupport.nudgeStep(keyCode: kVK_ANSI_A, shift: false) == nil,
                      "only the four arrows nudge")
+    }
+
+    private static func constrainedDrags(_ suite: TestSuite) {
+        typealias Keys = ScreenshotSupport.DragModifiers
+        let host = Host(image: frame(width: 300, height: 300))
+        host.tool = .rect
+        host.beginDrag(at: CGPoint(x: 100, y: 100))
+        host.continueDrag(to: CGPoint(x: 160, y: 140), modifiers: Keys(shift: true))
+        suite.expect(host.annotations.last?.rect == CGRect(x: 100, y: 100, width: 60, height: 60),
+                     "Shift squares a box while drawing")
+        host.dragModifiersChanged(Keys(shift: true, option: true))
+        suite.expect(host.annotations.last?.rect == CGRect(x: 40, y: 40, width: 120, height: 120),
+                     "pressing Option mid-drag grows the square from the press, without a pointer move")
+        host.dragModifiersChanged(Keys())
+        suite.expect(host.annotations.last?.rect == CGRect(x: 100, y: 100, width: 60, height: 40),
+                     "letting go of both keys frees the box again")
+        host.endDrag(at: CGPoint(x: 160, y: 140), isTap: false)
+        let box = host.annotations.last!
+
+        host.tool = .arrow
+        host.beginDrag(at: CGPoint(x: 20, y: 200))
+        host.continueDrag(to: CGPoint(x: 120, y: 190), modifiers: Keys(shift: true))
+        suite.expect(host.annotations.last?.points == [CGPoint(x: 20, y: 200), CGPoint(x: 120, y: 200)],
+                     "Shift lays an arrow flat")
+        host.continueDrag(to: CGPoint(x: 100, y: 285), modifiers: Keys(shift: true))
+        let diagonal = host.annotations.last!.points[1]
+        suite.expect(abs((diagonal.x - 20) - (diagonal.y - 200)) < 0.001 && diagonal.x > 20,
+                     "Shift puts a steep drag on the 45° line")
+        host.continueDrag(to: CGPoint(x: 100, y: 285))
+        suite.expect(host.annotations.last?.points[1] == CGPoint(x: 100, y: 285),
+                     "without Shift the arrow follows the pointer")
+        host.endDrag(at: CGPoint(x: 100, y: 285), isTap: false)
+
+        host.tool = .select
+        host.selectedID = box.id
+        host.beginDrag(at: CGPoint(x: 160, y: 140))
+        host.continueDrag(to: CGPoint(x: 220, y: 150), modifiers: Keys(shift: true))
+        suite.expect(host.annotations.first { $0.id == box.id }?.rect
+                        == CGRect(x: 100, y: 100, width: 120, height: 80),
+                     "Shift on a corner grip keeps the box's proportions")
+        host.endDrag(at: CGPoint(x: 220, y: 150), isTap: false)
+
+        let arrow = host.annotations.last!
+        host.selectedID = arrow.id
+        host.beginDrag(at: arrow.points[1])
+        host.continueDrag(to: CGPoint(x: 30, y: 290), modifiers: Keys(shift: true))
+        suite.expect(host.annotations.last?.points[1].x == 20,
+                     "Shift on an arrow's end grip snaps it to a vertical about the other end")
+        host.endDrag(at: CGPoint(x: 30, y: 290), isTap: false)
+
+        host.selectedID = box.id
+        host.beginDrag(at: CGPoint(x: 130, y: 140))
+        host.continueDrag(to: CGPoint(x: 170, y: 155), modifiers: Keys(shift: true))
+        suite.expect(host.annotations.first { $0.id == box.id }?.rect.origin == CGPoint(x: 140, y: 100),
+                     "Shift holds a moved mark to its main axis")
+        host.endDrag(at: CGPoint(x: 170, y: 155), isTap: false)
+
+        let count = host.annotations.count
+        host.beginDrag(at: CGPoint(x: 180, y: 130), copying: true)
+        host.continueDrag(to: CGPoint(x: 185, y: 190), modifiers: Keys(shift: true))
+        host.endDrag(at: CGPoint(x: 185, y: 190), isTap: false)
+        suite.expect(host.annotations.count == count + 1
+                     && host.annotations.first { $0.id == host.selectedID }?.rect.origin == CGPoint(x: 140, y: 160),
+                     "a Shift-press still copies, and the copy moves along one axis")
+        host.tool = .ellipse
+        host.beginDrag(at: CGPoint(x: 10, y: 10), copying: true)
+        host.continueDrag(to: CGPoint(x: 40, y: 20), modifiers: Keys(shift: true))
+        host.endDrag(at: CGPoint(x: 40, y: 20), isTap: false)
+        suite.expect(host.annotations.count == count + 2
+                     && host.annotations.last?.rect == CGRect(x: 10, y: 10, width: 30, height: 30),
+                     "a Shift-press off any mark draws a circle rather than copying")
     }
 
     private static func closingWithInlineText(_ suite: TestSuite) {
@@ -532,6 +605,7 @@ enum ScreenshotCanvasModelTests {
         leavingExpansion(suite)
         copyingMarks(suite)
         nudging(suite)
+        constrainedDrags(suite)
         let base = ScreenshotCanvasSupportTests.image(width: 40, height: 40)
         let host = Host(image: base)
         let pasted = ScreenshotCanvasSupportTests.image(width: 20, height: 10)

@@ -1872,6 +1872,12 @@ enum ScreenshotSupport {
     /// Movement in view points, so clicks keep the same tolerance at every
     /// zoom. Only the pen keeps its path when it returns to the start; other
     /// tools still discard a shape whose endpoints form a click.
+    /// The keys that shape a drag while it runs.
+    struct DragModifiers: Equatable {
+        var shift = false
+        var option = false
+    }
+
     struct EditorDrag {
         private var start: CGPoint = .zero
         private var stayedNearStart = true
@@ -2553,6 +2559,50 @@ enum ScreenshotSupport {
         }
         return CGRect(x: min(minX, maxX), y: min(minY, maxY),
                       width: abs(maxX - minX), height: abs(maxY - minY))
+    }
+
+    /// The same, keeping the rectangle's proportions when `keepingAspect` and
+    /// a corner is dragged (Shift on a corner grip). The opposite corner
+    /// stays put; edge grips still stretch one side.
+    static func resizedRect(_ rect: CGRect, dragging handle: Handle, to point: CGPoint,
+                            keepingAspect: Bool) -> CGRect {
+        let corners: [Handle] = [.topLeft, .topRight, .bottomRight, .bottomLeft]
+        guard keepingAspect, corners.contains(handle), rect.width > 0, rect.height > 0 else {
+            return resizedRect(rect, dragging: handle, to: point)
+        }
+        let left = handle == .topLeft || handle == .bottomLeft
+        let top = handle == .topLeft || handle == .topRight
+        let anchor = CGPoint(x: left ? rect.maxX : rect.minX, y: top ? rect.maxY : rect.minY)
+        let dx = point.x - anchor.x, dy = point.y - anchor.y
+        let factor = max(abs(dx) / rect.width, abs(dy) / rect.height)
+        // Crossing over the anchor flips the box, the way a free drag does.
+        let width = rect.width * factor * (dx == 0 ? (left ? -1 : 1) : (dx < 0 ? -1 : 1))
+        let height = rect.height * factor * (dy == 0 ? (top ? -1 : 1) : (dy < 0 ? -1 : 1))
+        return CGRect(x: min(anchor.x, anchor.x + width), y: min(anchor.y, anchor.y + height),
+                      width: abs(width), height: abs(height))
+    }
+
+    /// `point` moved onto the nearest 45° line through `origin` (Shift on
+    /// a line or arrow end), keeping as much of the drag as lies along it.
+    static func angleSnappedPoint(_ point: CGPoint, from origin: CGPoint) -> CGPoint {
+        let dx = point.x - origin.x, dy = point.y - origin.y
+        guard dx != 0 || dy != 0 else { return point }
+        let diagonal = CGFloat(0.5).squareRoot()
+        let directions: [CGVector] = [
+            CGVector(dx: 1, dy: 0), CGVector(dx: diagonal, dy: diagonal),
+            CGVector(dx: 0, dy: 1), CGVector(dx: -diagonal, dy: diagonal),
+            CGVector(dx: -1, dy: 0), CGVector(dx: -diagonal, dy: -diagonal),
+            CGVector(dx: 0, dy: -1), CGVector(dx: diagonal, dy: -diagonal),
+        ]
+        let octant = Int((atan2(dy, dx) / (.pi / 4)).rounded())
+        let direction = directions[(octant % 8 + 8) % 8]
+        let length = dx * direction.dx + dy * direction.dy
+        return CGPoint(x: origin.x + length * direction.dx, y: origin.y + length * direction.dy)
+    }
+
+    /// A move held to its main axis (Shift while dragging a mark).
+    static func axisConstrainedDelta(_ delta: CGPoint) -> CGPoint {
+        abs(delta.x) >= abs(delta.y) ? CGPoint(x: delta.x, y: 0) : CGPoint(x: 0, y: delta.y)
     }
 
     /// Moves an existing crop without resizing it, stopping cleanly at the

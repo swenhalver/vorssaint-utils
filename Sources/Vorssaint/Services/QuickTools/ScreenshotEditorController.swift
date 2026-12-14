@@ -235,6 +235,11 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
     private var dragRegistered = false
     /// A Shift-press on a mark: moving it drags a copy and leaves the original.
     private var copiesOnMove = false
+    /// The pointer's last place in a drag that has moved, and Shift and
+    /// Option as they were then. Both are read live: holding or letting go
+    /// of a key mid-drag reshapes what is being drawn or resized.
+    private var lastDragPoint: CGPoint?
+    private var dragModifiers = ScreenshotSupport.DragModifiers()
     private var editingSelectedAnnotation = false
     private var newTextID: UUID?
     /// True briefly while arrow keys move the selection, so the canvas shows
@@ -961,7 +966,12 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         }
     }
 
-    func continueDrag(to point: CGPoint) {
+    /// Shift squares a box, keeps a corner's proportions and puts a line on
+    /// 45° steps; Option grows a box from where the press began.
+    func continueDrag(to point: CGPoint,
+                      modifiers: ScreenshotSupport.DragModifiers = ScreenshotSupport.DragModifiers()) {
+        lastDragPoint = point
+        dragModifiers = modifiers
         if editingSelectedAnnotation {
             continueSelectDrag(to: point)
             return
@@ -987,11 +997,16 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                     within: bounds)
             }
         case .arrow, .line:
-            updateDraft { $0.points = [dragStart, point] }
+            let end = modifiers.shift ? ScreenshotSupport.angleSnappedPoint(point, from: dragStart) : point
+            updateDraft { $0.points = [dragStart, end] }
         case .freehand:
             updateDraft { $0.points.append(point) }
         case .rect, .ellipse, .highlight, .pixelate, .redact, .spotlight:
-            updateDraft { $0.rect = ScreenshotSupport.selectionRect(from: dragStart, to: point) }
+            updateDraft {
+                $0.rect = ScreenshotSupport.selectionRect(from: dragStart, to: point,
+                                                          square: modifiers.shift,
+                                                          fromCenter: modifiers.option)
+            }
         case .expandCanvas:
             if let handle = expansionHandle, let start = expansionStartPoint {
                 let anchor = handle.position(in: CGRect(origin: .zero, size: imageSize))
@@ -1002,6 +1017,13 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         case .text, .sticker, .counter, .image:
             break
         }
+    }
+
+    /// Shift or Option went down or up mid-drag: the drag reshapes at once,
+    /// without waiting for the pointer to move.
+    func dragModifiersChanged(_ modifiers: ScreenshotSupport.DragModifiers) {
+        guard let lastDragPoint, modifiers != dragModifiers else { return }
+        continueDrag(to: lastDragPoint, modifiers: modifiers)
     }
 
     private func continueSelectDrag(to point: CGPoint) {
@@ -1031,16 +1053,21 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         if let handle = activeHandle {
             if annotations[index].points.count >= 2 {
                 var points = movePoints
-                if handle == .topLeft { points[0] = point } else { points[1] = point }
+                let moving = handle == .topLeft ? 0 : 1
+                points[moving] = dragModifiers.shift
+                    ? ScreenshotSupport.angleSnappedPoint(point, from: movePoints[1 - moving])
+                    : point
                 annotations[index].points = points
             } else {
                 annotations[index].rect = annotations[index].tool == .image
                     ? ScreenshotCanvasSupport.resizedImageRect(moveOrigin, handle: handle, point: point)
-                    : ScreenshotSupport.resizedRect(moveOrigin, dragging: handle, to: point)
+                    : ScreenshotSupport.resizedRect(moveOrigin, dragging: handle, to: point,
+                                                    keepingAspect: dragModifiers.shift)
             }
             return
         }
-        let delta = CGPoint(x: point.x - dragStart.x, y: point.y - dragStart.y)
+        var delta = CGPoint(x: point.x - dragStart.x, y: point.y - dragStart.y)
+        if dragModifiers.shift { delta = ScreenshotSupport.axisConstrainedDelta(delta) }
         if annotations[index].tool == .image {
             // Whole pixels, so the moved layer still exports pixel for pixel.
             annotations[index].rect = CGRect(origin: CGPoint(x: (moveOrigin.minX + delta.x).rounded(),
@@ -1069,6 +1096,8 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             dragRegistered = false
             copiesOnMove = false
             editingSelectedAnnotation = false
+            lastDragPoint = nil
+            dragModifiers = ScreenshotSupport.DragModifiers()
         }
         if editingSelectedAnnotation {
             finishSelectDrag(at: point, isTap: isTap)
@@ -1572,6 +1601,7 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
     private var scrollMonitor: Any?
     private var pointerMonitor: Any?
     private var contextMenuMonitor: Any?
+    private var modifierMonitor: Any?
 
     var protectedWindowIDs: Set<CGWindowID> {
         guard let window, window.isVisible, window.windowNumber > 0 else { return [] }
@@ -1699,6 +1729,14 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
                   self.showMarkMenu(for: event, in: window)
             else { return event }
             return nil
+        }
+        // Shift and Option reshape a drag the moment they change.
+        modifierMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            guard let self, let window = self.window, window.isKeyWindow else { return event }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            self.model.dragModifiersChanged(ScreenshotSupport.DragModifiers(
+                shift: flags.contains(.shift), option: flags.contains(.option)))
+            return event
         }
         // Control-scroll adjusts canvas zoom.
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
@@ -2155,6 +2193,10 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
         if let contextMenuMonitor {
             NSEvent.removeMonitor(contextMenuMonitor)
             self.contextMenuMonitor = nil
+        }
+        if let modifierMonitor {
+            NSEvent.removeMonitor(modifierMonitor)
+            self.modifierMonitor = nil
         }
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
