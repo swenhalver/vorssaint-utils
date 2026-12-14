@@ -3381,15 +3381,15 @@ enum NotchMenuBarLayout {
 
 /// Optional glass in place of the closed island's solid black, for panels
 /// such as OLED where a fixed black shape ages differently from the rest of
-/// the screen. A black tint lies over the system's behind-window blur; both
-/// are fractions from 0 to 1. Reduce Transparency keeps the island black.
+/// the screen. A black tint lies over a behind-window blur; both are
+/// fractions from 0 to 1. It is an explicit choice, so it stays on under
+/// Reduce Transparency, which only swaps the system material for a plain blur.
 enum NotchRestingGlass {
     static let defaultTint = 0.35
     static let defaultFrost = 1.0
 
-    static func isEnabled(in defaults: UserDefaults = .standard,
-                          reduceTransparency: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency) -> Bool {
-        !reduceTransparency && defaults.bool(forKey: DefaultsKey.notchRestingGlass)
+    static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: DefaultsKey.notchRestingGlass)
     }
 
     /// A stored level kept within 0...1; a value that is not a number falls back.

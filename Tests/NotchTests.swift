@@ -1926,14 +1926,13 @@ enum NotchTests {
         for key in [DefaultsKey.notchRestingGlass, DefaultsKey.notchRestingGlassTint, DefaultsKey.notchRestingGlassFrost] {
             if let value = Defaults.registeredDefaults[key] { defaults.set(value, forKey: key) }
         }
-        suite.expect(!NotchRestingGlass.isEnabled(in: defaults, reduceTransparency: false)
+        suite.expect(!NotchRestingGlass.isEnabled(in: defaults)
                 && NotchRestingGlass.tint(in: defaults) == NotchRestingGlass.defaultTint
                 && NotchRestingGlass.frost(in: defaults) == NotchRestingGlass.defaultFrost,
                "the closed island stays black until resting glass is turned on")
         defaults.set(true, forKey: DefaultsKey.notchRestingGlass)
-        suite.expect(NotchRestingGlass.isEnabled(in: defaults, reduceTransparency: false)
-                && !NotchRestingGlass.isEnabled(in: defaults, reduceTransparency: true),
-               "resting glass follows its switch and yields to Reduce Transparency")
+        suite.expect(NotchRestingGlass.isEnabled(in: defaults),
+               "resting glass follows its switch, Reduce Transparency included")
         defaults.set(0, forKey: DefaultsKey.notchRestingGlassTint)
         defaults.set(0, forKey: DefaultsKey.notchRestingGlassFrost)
         suite.expect(NotchRestingGlass.tint(in: defaults) == 0 && NotchRestingGlass.frost(in: defaults) == 0,

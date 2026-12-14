@@ -613,10 +613,13 @@ struct NotchSurfaceBackground: View {
     @AppStorage(DefaultsKey.notchRestingGlassFrost) private var restingFrost = NotchRestingGlass.defaultFrost
 
     private var showsGlass: Bool { offersGlass && presentation.usesGlass }
-    /// The host turns resting glass off while the Command Bar is open.
-    private var drawsRestingGlass: Bool { restingGlass && presentation.restingGlass && !reduceTransparency }
+    /// The host turns resting glass off while the Command Bar is open. Both
+    /// it and Translucent background are explicit choices, so they stay on
+    /// under Reduce Transparency, where a plain blur stands in for the
+    /// system material.
+    private var drawsRestingGlass: Bool { restingGlass && presentation.restingGlass }
     private var showsTranslucent: Bool {
-        translucent && !offersGlass && presentation.usesGlass && !reduceTransparency
+        translucent && !offersGlass && presentation.usesGlass
     }
 
     var body: some View {
@@ -702,9 +705,9 @@ extension NotchSurfaceBackground {
 
     /// The system's behind-window blur while the island is open, black over
     /// the camera strip so every open state meets the housing as the resting
-    /// island does. Reduce Transparency keeps it black.
+    /// island does.
     @ViewBuilder var translucentOrBlack: some View {
-        if translucent, presentation.usesGlass, !reduceTransparency {
+        if translucent, presentation.usesGlass {
             let shape = NotchBackdropShape(contour: presentation.contour)
             let height = presentation.contourBottom
             let stops = NotchTranslucentTint.stops(height: height, stripHeight: presentation.stripHeight,
@@ -717,7 +720,8 @@ extension NotchSurfaceBackground {
             let box = presentation.contour.boundingRect.integral
             ZStack(alignment: .topLeading) {
                 if !box.isNull, box.width > 0, box.height > 0 {
-                    NotchTranslucentMaterial(contour: presentation.contour.offsetBy(dx: -box.minX, dy: -box.minY).cgPath)
+                    NotchTranslucentMaterial(contour: presentation.contour.offsetBy(dx: -box.minX, dy: -box.minY).cgPath,
+                                             plainBlurDim: NotchTranslucentMaterial.openPlainBlurDim)
                         .frame(width: box.width, height: box.height)
                         .padding(EdgeInsets(top: box.minY, leading: box.minX, bottom: 0, trailing: 0))
                 }
@@ -732,9 +736,109 @@ extension NotchSurfaceBackground {
     }
 }
 
+/// The system's behind-window blur. Under Reduce Transparency
+/// `NSVisualEffectView` draws a flat gray fill instead of blurring, which
+/// left resting glass and Translucent background solid, so a plain
+/// window-server blur takes its place there.
+private struct NotchTranslucentMaterial: View {
+    let contour: CGPath
+    /// Black over the plain blur, standing in for the darkening the system
+    /// material carries. Resting glass has its own tint, so it takes none.
+    var plainBlurDim: Double = 0
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    /// Keeps the open island's text as readable as on the system material.
+    static let openPlainBlurDim = 0.3
+
+    var body: some View {
+        if reduceTransparency, NotchPlainBlurView.isAvailable {
+            NotchPlainBlur(contour: contour, dim: plainBlurDim)
+        } else {
+            NotchSystemMaterial(contour: contour)
+        }
+    }
+}
+
+private struct NotchPlainBlur: NSViewRepresentable {
+    let contour: CGPath
+    let dim: Double
+
+    func makeNSView(context: Context) -> NotchPlainBlurView { NotchPlainBlurView() }
+
+    func updateNSView(_ view: NotchPlainBlurView, context: Context) {
+        view.contour = contour
+        view.dim = dim
+    }
+}
+
+/// A window-server backdrop blur clipped to the island's contour. It keeps
+/// blurring under Reduce Transparency, which the system materials do not.
+/// `CABackdropLayer` is private; without it the system material is used.
+private final class NotchPlainBlurView: NSView {
+    static let isAvailable = makeBackdrop() != nil
+
+    private let backdrop = NotchPlainBlurView.makeBackdrop()
+    private let shapeMask = CAShapeLayer()
+    private let dimLayer = CALayer()
+
+    var contour: CGPath? {
+        didSet { if contour != oldValue { updateLayers() } }
+    }
+    var dim: Double = 0 {
+        didSet { if dim != oldValue { updateLayers() } }
+    }
+
+    override var isFlipped: Bool { true }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        guard let backdrop else { return }
+        backdrop.mask = shapeMask
+        backdrop.addSublayer(dimLayer)
+        layer?.addSublayer(backdrop)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        updateLayers()
+    }
+
+    private func updateLayers() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        backdrop?.frame = bounds
+        shapeMask.frame = bounds
+        shapeMask.path = contour
+        dimLayer.frame = bounds
+        dimLayer.backgroundColor = NSColor.black.withAlphaComponent(min(max(dim, 0), 1)).cgColor
+        CATransaction.commit()
+    }
+
+    private static func makeBackdrop() -> CALayer? {
+        guard let backdropClass = NSClassFromString("CABackdropLayer") as? CALayer.Type,
+              let filterClass = NSClassFromString("CAFilter") as? NSObject.Type else { return nil }
+        let make = NSSelectorFromString("filterWithType:")
+        guard filterClass.responds(to: make),
+              let blur = filterClass.perform(make, with: "gaussianBlur")?.takeUnretainedValue() as? NSObject,
+              let saturate = filterClass.perform(make, with: "colorSaturate")?.takeUnretainedValue() as? NSObject
+        else { return nil }
+        blur.setValue(30, forKey: "inputRadius")
+        blur.setValue(true, forKey: "inputNormalizeEdges")
+        saturate.setValue(1.6, forKey: "inputAmount")
+        let layer = backdropClass.init()
+        layer.setValue(true, forKey: "windowServerAware")
+        layer.setValue(0.25, forKey: "scale")
+        layer.filters = [blur, saturate]
+        return layer
+    }
+}
+
 /// `NSVisualEffectView` blurs behind the window only inside its mask image,
 /// so the mask follows the island's contour as it animates.
-private struct NotchTranslucentMaterial: NSViewRepresentable {
+private struct NotchSystemMaterial: NSViewRepresentable {
     let contour: CGPath
 
     func makeNSView(context: Context) -> NotchTranslucentView {
