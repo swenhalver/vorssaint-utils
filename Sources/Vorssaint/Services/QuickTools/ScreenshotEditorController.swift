@@ -113,6 +113,13 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             applyStyleToSelection()
         }
     }
+    @Published var textStyle: ScreenshotSupport.TextStyleID {
+        didSet {
+            guard !showingStyle else { return }
+            toolStyles.textStyle = textStyle
+            applyStyleToSelection()
+        }
+    }
     @Published var blurLevel: Int {
         didSet {
             guard !showingStyle else { return }
@@ -155,6 +162,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             let defaults = UserDefaults.standard
             defaults.set(toolStyles.encodedLooks(), forKey: DefaultsKey.screenshotToolStyles)
             defaults.set(toolStyles.textSize, forKey: DefaultsKey.screenshotLastTextSize)
+            defaults.set(toolStyles.textStyle.rawValue, forKey: DefaultsKey.screenshotLastTextStyle)
             defaults.set(toolStyles.blurLevel, forKey: DefaultsKey.screenshotLastBlurLevel)
             defaults.set(toolStyles.blurStyle.rawValue, forKey: DefaultsKey.screenshotLastBlurStyle)
             defaults.set(toolStyles.blurTextOnly, forKey: DefaultsKey.screenshotLastBlurTextOnly)
@@ -350,6 +358,8 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                                 defaults.string(forKey: DefaultsKey.screenshotLastStroke))),
             textSize: ScreenshotSupport.sanitizedTextSize(
                 defaults.integer(forKey: DefaultsKey.screenshotLastTextSize)),
+            textStyle: ScreenshotSupport.TextStyleID.sanitized(
+                defaults.string(forKey: DefaultsKey.screenshotLastTextStyle)),
             arrowStyle: ScreenshotSupport.ArrowStyleID.sanitized(
                 defaults.string(forKey: DefaultsKey.screenshotLastArrowStyle)),
             blurLevel: ScreenshotSupport.BlurStrength.startingLevel(
@@ -365,6 +375,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         color = barStyle.color ?? styles.fallback.color
         stroke = barStyle.stroke ?? styles.fallback.stroke
         textSize = styles.textSize
+        textStyle = styles.textStyle
         blurLevel = styles.blurLevel
         blurStyle = styles.blurStyle
         blurTextOnly = styles.blurTextOnly
@@ -898,7 +909,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         let arrowStyleChanged = annotations[index].tool == .arrow
             && annotations[index].arrowStyle != arrowStyle
         let textSizeChanged = annotations[index].tool == .text
-            && annotations[index].textSize != textSize
+            && (annotations[index].textSize != textSize || annotations[index].textStyle != textStyle)
         // Marks without a thickness control keep theirs, so picking one never
         // records an edit nobody made.
         let usesStroke = ScreenshotSupport.selectionStyle(for: annotations[index]).stroke != nil
@@ -919,11 +930,13 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         }
         if annotations[index].tool == .text {
             annotations[index].textSize = textSize
+            annotations[index].textStyle = textStyle
             annotations[index].rect = ScreenshotRenderer.textBounds(
                 annotations[index].text,
                 at: annotations[index].rect.origin,
                 textSize: textSize,
-                scale: scale)
+                scale: scale,
+                style: textStyle)
         }
     }
 
@@ -982,6 +995,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         if let color = style.color { self.color = color }
         if let stroke = style.stroke { self.stroke = stroke }
         if let textSize = style.textSize { self.textSize = textSize }
+        if let textStyle = style.textStyle { self.textStyle = textStyle }
         if let blurLevel = style.blurLevel { self.blurLevel = blurLevel }
         if let blurStyle = style.blurStyle { self.blurStyle = blurStyle }
         if let blurTextOnly = style.blurTextOnly { self.blurTextOnly = blurTextOnly }
@@ -1253,9 +1267,9 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             if selectExistingAnnotation(at: point) || pressCommittedText { return }
             var annotation = ScreenshotSupport.Annotation(
                 tool: .text, color: toolStyles[.text].color, stroke: toolStyles[.text].stroke,
-                textSize: toolStyles.textSize)
+                textSize: toolStyles.textSize, textStyle: toolStyles.textStyle)
             annotation.rect = ScreenshotRenderer.textBounds("", at: point, textSize: toolStyles.textSize,
-                                                            scale: scale)
+                                                            scale: scale, style: toolStyles.textStyle)
             annotations.append(annotation)
             newTextID = annotation.id
             selectedID = annotation.id
@@ -1626,7 +1640,8 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             trimmed,
             at: annotations[index].rect.origin,
             textSize: annotations[index].textSize,
-            scale: scale)
+            scale: scale,
+            style: annotations[index].textStyle)
         newTextID = nil
     }
 

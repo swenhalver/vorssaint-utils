@@ -28,6 +28,7 @@ enum ScreenshotCanvasModelTests {
         var arrowStyle: ScreenshotSupport.ArrowStyleID = .filled
         var sticker: ScreenshotSupport.StickerID = .check
         var textSize = 24
+        var textStyle: ScreenshotSupport.TextStyleID = .plain
         var blurLevel = ScreenshotSupport.BlurStrength.defaultLevel
         var blurStyle: ScreenshotSupport.BlurStyleID = .pixelate
         var blurTextOnly = false
@@ -513,6 +514,75 @@ enum ScreenshotCanvasModelTests {
                      "only a single value moved by a slider, a colour well or typing joins a run")
     }
 
+    private static func styledCaptions(_ suite: TestSuite) {
+        let host = Host(image: frame(width: 400, height: 300))
+        host.tool = .text
+        host.beginDrag(at: CGPoint(x: 20, y: 20))
+        host.endDrag(at: CGPoint(x: 20, y: 20), isTap: true)
+        guard let id = host.editingTextID else {
+            suite.expect(false, "the text tool opens a caption")
+            return
+        }
+        host.editingText = "First line\nSecond line\n"
+        host.commitText(id)
+        let oneLine = ScreenshotRenderer.textBounds("First line", at: .zero, textSize: 24, scale: 1)
+        let caption = host.annotations[0]
+        suite.expect(caption.text == "First line\nSecond line"
+                     && caption.rect.height > oneLine.height * 1.8 && caption.rect.height < oneLine.height * 2.2,
+                     "a caption keeps its new lines, and its box holds every line")
+
+        host.beginDrag(at: CGPoint(x: 30, y: 30))
+        host.endDrag(at: CGPoint(x: 30, y: 30), isTap: true)
+        host.commitText(id)
+        host.textStyle = .pill
+        let pill = host.annotations[0]
+        suite.expect(pill.textStyle == .pill && pill.rect.width > caption.rect.width
+                     && pill.rect.height > caption.rect.height && pill.rect.origin == caption.rect.origin
+                     && host.toolStyles.textStyle == .pill && host.undoStack.count == 2,
+                     "a picked caption takes a block, which grows its box, and the text tool keeps the style")
+        host.selectedID = nil
+        host.beginDrag(at: CGPoint(x: 20, y: 200))
+        host.endDrag(at: CGPoint(x: 20, y: 200), isTap: true)
+        suite.expect(host.annotations.last?.textStyle == .pill && host.textStyle == .pill,
+                     "the next caption starts in the remembered style")
+        host.undo()
+        suite.expect(host.annotations.first?.textStyle == .plain && host.annotations.first?.copy().textStyle == .plain,
+                     "undo takes the style back")
+
+        var block = ScreenshotSupport.Annotation(tool: .text, text: "Hi", color: .blue, textSize: 40,
+                                                 textStyle: .pill)
+        block.rect = ScreenshotRenderer.textBounds("Hi", at: CGPoint(x: 10, y: 10), textSize: 40, scale: 1,
+                                                   style: .pill)
+        var outlined = block
+        outlined.textStyle = .outline
+        outlined.rect = ScreenshotRenderer.textBounds("Hi", at: CGPoint(x: 10, y: 120), textSize: 40, scale: 1,
+                                                      style: .outline)
+        let context = CGContext(data: nil, width: 200, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.translateBy(x: 0, y: 200)
+        context.scaleBy(x: 1, y: -1)
+        ScreenshotRenderer.drawAnnotations([block, outlined], in: context, blurSources: .none,
+                                           imageSize: CGSize(width: 200, height: 200), scale: 1,
+                                           annotationShadowsEnabled: false)
+        let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
+        func pixel(_ x: Int, _ y: Int) -> (Int, Int, Int, Int) {
+            let offset = y * context.bytesPerRow + x * 4
+            return (Int(pixels[offset]), Int(pixels[offset + 1]), Int(pixels[offset + 2]), Int(pixels[offset + 3]))
+        }
+        let inBlock = pixel(Int(block.rect.minX) + 6, Int(block.rect.midY))
+        let blankBeside = pixel(Int(outlined.rect.maxX) + 10, Int(outlined.rect.midY))
+        var outlineDark = false, outlineWhite = false
+        for x in Int(outlined.rect.minX)..<Int(outlined.rect.maxX) {
+            let (r, g, b, a) = pixel(x, Int(outlined.rect.midY))
+            if a > 200, r < 60, g < 60, b < 60 { outlineDark = true }
+            if a > 200, r > 230, g > 230, b > 230 { outlineWhite = true }
+        }
+        suite.expect(inBlock.3 == 255 && inBlock.2 > 200 && inBlock.0 < 40 && blankBeside.3 == 0
+                     && outlineDark && outlineWhite,
+                     "a block caption paints its colour behind the letters, an outline one white letters edged dark")
+    }
+
     private static func closingWithInlineText(_ suite: TestSuite) {
         let model = Host(image: frame(width: 240, height: 100))
         model.markExported()
@@ -808,6 +878,7 @@ enum ScreenshotCanvasModelTests {
         stayingInTheTool(suite)
         rememberingToolStyles(suite)
         undoingTheLook(suite)
+        styledCaptions(suite)
         let base = ScreenshotCanvasSupportTests.image(width: 40, height: 40)
         let host = Host(image: base)
         let pasted = ScreenshotCanvasSupportTests.image(width: 20, height: 10)

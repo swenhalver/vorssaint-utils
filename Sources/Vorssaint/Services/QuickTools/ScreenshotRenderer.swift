@@ -28,16 +28,53 @@ enum ScreenshotRenderer {
         CGFloat(textSize) * scale
     }
 
-    /// Measures a text annotation's box for hit-testing and the inline editor.
+    /// Measures a text annotation's box for hit-testing and the inline
+    /// editor: every line of it, and the block or outline around it.
     static func textBounds(_ text: String,
                            at origin: CGPoint,
                            textSize: Int,
-                           scale: CGFloat) -> CGRect {
-        let font = NSFont.systemFont(ofSize: fontSize(for: textSize, scale: scale), weight: .semibold)
-        let measured = (text.isEmpty ? " " : text).size(withAttributes: [.font: font])
+                           scale: CGFloat,
+                           style: ScreenshotSupport.TextStyleID = .plain) -> CGRect {
+        let measured = measuredText(text, font: textFont(textSize: textSize, scale: scale))
+        let inset = textInset(style, textSize: textSize, scale: scale)
         return CGRect(origin: origin,
-                      size: CGSize(width: ceil(measured.width) + 4, height: ceil(measured.height)))
+                      size: CGSize(width: ceil(measured.width) + 4 + 2 * inset.width,
+                                   height: ceil(measured.height) + 2 * inset.height))
     }
+
+    static func textFont(textSize: Int, scale: CGFloat) -> NSFont {
+        NSFont.systemFont(ofSize: fontSize(for: textSize, scale: scale), weight: .semibold)
+    }
+
+    /// The size every line takes, an empty last line included, so a caption
+    /// ending in a new line already has room for the next.
+    static func measuredText(_ text: String, font: NSFont) -> CGSize {
+        var sample = text.isEmpty ? " " : text
+        if sample.hasSuffix("\n") { sample += " " }
+        return (sample as NSString).boundingRect(
+            with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin], attributes: [.font: font]).size
+    }
+
+    /// Room between a caption's box and its letters: a block's padding, or
+    /// the half of an outline that falls outside the letters.
+    static func textInset(_ style: ScreenshotSupport.TextStyleID, textSize: Int, scale: CGFloat) -> CGSize {
+        let size = fontSize(for: textSize, scale: scale)
+        switch style {
+        case .plain: return .zero
+        case .pill: return CGSize(width: ceil(size * 0.4), height: ceil(size * 0.18))
+        case .outline: return CGSize(width: ceil(size * 0.08), height: ceil(size * 0.08))
+        }
+    }
+
+    /// Black letters on a light block and white on a dark one.
+    static func pillTextColor(on color: ScreenshotSupport.ColorID) -> NSColor {
+        let c = color.components
+        let luminance = 0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue
+        return luminance > 0.6 ? NSColor(srgbRed: 0.09, green: 0.09, blue: 0.11, alpha: 1) : .white
+    }
+
+    static let outlineColor = NSColor(srgbRed: 0.09, green: 0.09, blue: 0.11, alpha: 1)
 
     // MARK: - Annotation pass
 
@@ -272,25 +309,54 @@ enum ScreenshotRenderer {
                                  scale: CGFloat,
                                  shadowsEnabled: Bool) {
         guard !annotation.text.isEmpty else { return }
-        let font = NSFont.systemFont(ofSize: fontSize(for: annotation.textSize, scale: scale),
-                                     weight: .semibold)
-        var attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: nsColor(annotation.color),
-        ]
+        let font = textFont(textSize: annotation.textSize, scale: scale)
+        let inset = textInset(annotation.textStyle, textSize: annotation.textSize, scale: scale)
+        let size = measuredText(annotation.text, font: font)
+        let lines = CGRect(x: annotation.rect.minX + 2 + inset.width, y: annotation.rect.minY + inset.height,
+                           width: ceil(size.width) + 1, height: ceil(size.height) + 1)
+        var shadow: NSShadow?
         if shadowsEnabled {
-            let shadow = NSShadow()
-            shadow.shadowColor = NSColor.black.withAlphaComponent(0.55)
-            shadow.shadowBlurRadius = 2.5 * scale
-            shadow.shadowOffset = NSSize(width: 0, height: -1 * scale)
-            attributes[.shadow] = shadow
+            let made = NSShadow()
+            made.shadowColor = NSColor.black.withAlphaComponent(0.55)
+            made.shadowBlurRadius = 2.5 * scale
+            made.shadowOffset = NSSize(width: 0, height: -1 * scale)
+            shadow = made
         }
         context.saveGState()
         // NSAttributedString draws in an unflipped space; flip locally.
         let previous = NSGraphicsContext.current
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
-        annotation.text.draw(at: CGPoint(x: annotation.rect.minX + 2, y: annotation.rect.minY),
-                             withAttributes: attributes)
+        func draw(_ attributes: [NSAttributedString.Key: Any]) {
+            (annotation.text as NSString).draw(with: lines, options: [.usesLineFragmentOrigin],
+                                               attributes: attributes, context: nil)
+        }
+        switch annotation.textStyle {
+        case .plain:
+            var attributes: [NSAttributedString.Key: Any] = [.font: font,
+                                                             .foregroundColor: nsColor(annotation.color)]
+            attributes[.shadow] = shadow
+            draw(attributes)
+        case .pill:
+            let block = annotation.rect
+            let radius = min(fontSize(for: annotation.textSize, scale: scale) * 0.45, block.height / 2)
+            context.saveGState()
+            applyShadow(context, scale: scale, enabled: shadowsEnabled)
+            context.addPath(CGPath(roundedRect: block, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            context.setFillColor(color(annotation.color))
+            context.fillPath()
+            context.restoreGState()
+            draw([.font: font, .foregroundColor: pillTextColor(on: annotation.color)])
+        case .outline:
+            // The outline is stroked first and the letters filled over it,
+            // so all of its width shows outside them. Round joins keep
+            // sharp letters from growing spikes.
+            context.setLineJoin(.round)
+            var outline: [NSAttributedString.Key: Any] = [.font: font, .strokeColor: outlineColor,
+                                                          .strokeWidth: 16]
+            outline[.shadow] = shadow
+            draw(outline)
+            draw([.font: font, .foregroundColor: NSColor.white])
+        }
         NSGraphicsContext.current = previous
         context.restoreGState()
     }

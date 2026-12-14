@@ -2938,7 +2938,7 @@ enum ScreenshotFeatureTests {
         let bigText = ScreenshotSupport.Annotation(tool: .text, stroke: .small, textSize: 48)
         suite.expect(ScreenshotSupport.selectionStyle(for: bigText)
                 == ScreenshotSupport.SelectionStyle(color: .red, stroke: nil,
-                                                    arrowStyle: nil, textSize: 48)
+                                                    arrowStyle: nil, textSize: 48, textStyle: .plain)
                 && ScreenshotSupport.selectionStyle(for: thinArrow).textSize == nil,
                "text exposes its own point size, not the shape thickness")
         suite.expect(ScreenshotRenderer.fontSize(for: 48, scale: 2) == 96

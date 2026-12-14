@@ -192,6 +192,10 @@ struct ScreenshotFeatureStrings {
     let markPaste: String
     let markDuplicate: String
     let markDelete: String
+    let textStyleLabel: String
+    let textStylePlain: String
+    let textStylePill: String
+    let textStyleOutline: String
     let loupeStartsOnToggle: String
     let loupeRememberZoomToggle: String
     let loupeDefaultZoomLabel: String
@@ -464,6 +468,10 @@ extension ScreenshotFeatureStrings {
         markPaste: "Paste",
         markDuplicate: "Duplicate",
         markDelete: "Delete",
+        textStyleLabel: "Text style",
+        textStylePlain: "Plain",
+        textStylePill: "Pill",
+        textStyleOutline: "Outline",
         loupeStartsOnToggle: "Start selection with the magnifier on",
         loupeRememberZoomToggle: "Remember the magnifier’s last zoom",
         loupeDefaultZoomLabel: "Default magnifier zoom",
@@ -686,6 +694,10 @@ extension ScreenshotFeatureStrings {
         markPaste: "Colar",
         markDuplicate: "Duplicar",
         markDelete: "Apagar",
+        textStyleLabel: "Estilo do texto",
+        textStylePlain: "Simples",
+        textStylePill: "Pílula",
+        textStyleOutline: "Contorno",
         loupeStartsOnToggle: "Iniciar a seleção com a lupa ativada",
         loupeRememberZoomToggle: "Lembrar o último zoom da lupa",
         loupeDefaultZoomLabel: "Zoom padrão da lupa",
@@ -908,6 +920,10 @@ extension ScreenshotFeatureStrings {
         markPaste: "Yapıştır",
         markDuplicate: "Çoğalt",
         markDelete: "Sil",
+        textStyleLabel: "Metin stili",
+        textStylePlain: "Düz",
+        textStylePill: "Etiket",
+        textStyleOutline: "Kontur",
         loupeStartsOnToggle: "Seçime büyüteç açık başla",
         loupeRememberZoomToggle: "Büyütecin son yakınlaştırmasını hatırla",
         loupeDefaultZoomLabel: "Varsayılan büyüteç yakınlaştırması",
@@ -1130,6 +1146,10 @@ extension ScreenshotFeatureStrings {
         markPaste: "Вставить",
         markDuplicate: "Дублировать",
         markDelete: "Удалить",
+        textStyleLabel: "Стиль текста",
+        textStylePlain: "Обычный",
+        textStylePill: "Плашка",
+        textStyleOutline: "Контур",
         loupeStartsOnToggle: "Начинать выделение с включённой лупой",
         loupeRememberZoomToggle: "Запоминать последнее увеличение лупы",
         loupeDefaultZoomLabel: "Увеличение лупы по умолчанию",
@@ -1352,6 +1372,10 @@ extension ScreenshotFeatureStrings {
         markPaste: "Pegar",
         markDuplicate: "Duplicar",
         markDelete: "Eliminar",
+        textStyleLabel: "Estilo de texto",
+        textStylePlain: "Normal",
+        textStylePill: "Píldora",
+        textStyleOutline: "Contorno",
         loupeStartsOnToggle: "Empezar la selección con la lupa activada",
         loupeRememberZoomToggle: "Recordar el último zoom de la lupa",
         loupeDefaultZoomLabel: "Zoom predeterminado de la lupa",
@@ -1574,6 +1598,10 @@ extension ScreenshotFeatureStrings {
         markPaste: "Vložiť",
         markDuplicate: "Duplikovať",
         markDelete: "Vymazať",
+        textStyleLabel: "Štýl textu",
+        textStylePlain: "Obyčajný",
+        textStylePill: "Pilulka",
+        textStyleOutline: "Obrys",
         loupeStartsOnToggle: "Začať výber so zapnutou lupou",
         loupeRememberZoomToggle: "Zapamätať posledné priblíženie lupy",
         loupeDefaultZoomLabel: "Predvolené priblíženie lupy",
@@ -1796,6 +1824,10 @@ extension ScreenshotFeatureStrings {
         markPaste: "Einsetzen",
         markDuplicate: "Duplizieren",
         markDelete: "Löschen",
+        textStyleLabel: "Textstil",
+        textStylePlain: "Einfach",
+        textStylePill: "Hinterlegt",
+        textStyleOutline: "Kontur",
         loupeStartsOnToggle: "Auswahl mit aktivierter Lupe starten",
         loupeRememberZoomToggle: "Letzten Lupenzoom merken",
         loupeDefaultZoomLabel: "Standardzoom der Lupe",
@@ -2018,6 +2050,10 @@ extension ScreenshotFeatureStrings {
         markPaste: "Coller",
         markDuplicate: "Dupliquer",
         markDelete: "Supprimer",
+        textStyleLabel: "Style du texte",
+        textStylePlain: "Simple",
+        textStylePill: "Pastille",
+        textStyleOutline: "Contour",
         loupeStartsOnToggle: "Démarrer la sélection avec la loupe activée",
         loupeRememberZoomToggle: "Mémoriser le dernier zoom de la loupe",
         loupeDefaultZoomLabel: "Zoom par défaut de la loupe",
@@ -2240,6 +2276,10 @@ extension ScreenshotFeatureStrings {
         markPaste: "Incolla",
         markDuplicate: "Duplica",
         markDelete: "Elimina",
+        textStyleLabel: "Stile testo",
+        textStylePlain: "Semplice",
+        textStylePill: "Pillola",
+        textStyleOutline: "Contorno",
         loupeStartsOnToggle: "Avvia la selezione con la lente attiva",
         loupeRememberZoomToggle: "Ricorda l’ultimo zoom della lente",
         loupeDefaultZoomLabel: "Zoom predefinito della lente",
@@ -2462,6 +2502,10 @@ extension ScreenshotFeatureStrings {
         markPaste: "ペースト",
         markDuplicate: "複製",
         markDelete: "削除",
+        textStyleLabel: "テキストのスタイル",
+        textStylePlain: "標準",
+        textStylePill: "ラベル",
+        textStyleOutline: "フチ取り",
         loupeStartsOnToggle: "選択開始時に拡大鏡をオンにする",
         loupeRememberZoomToggle: "拡大鏡の最後のズームを記憶",
         loupeDefaultZoomLabel: "拡大鏡のデフォルトズーム",
@@ -2684,6 +2728,10 @@ extension ScreenshotFeatureStrings {
         markPaste: "붙여넣기",
         markDuplicate: "복제",
         markDelete: "삭제",
+        textStyleLabel: "텍스트 스타일",
+        textStylePlain: "기본",
+        textStylePill: "라벨",
+        textStyleOutline: "외곽선",
         loupeStartsOnToggle: "선택 시작 시 돋보기 켜기",
         loupeRememberZoomToggle: "확대경의 마지막 확대 수준 기억",
         loupeDefaultZoomLabel: "기본 확대경 확대 수준",
@@ -2906,6 +2954,10 @@ extension ScreenshotFeatureStrings {
         markPaste: "粘贴",
         markDuplicate: "复制",
         markDelete: "删除",
+        textStyleLabel: "文字样式",
+        textStylePlain: "普通",
+        textStylePill: "胶囊",
+        textStyleOutline: "描边",
         loupeStartsOnToggle: "开始选择时启用放大镜",
         loupeRememberZoomToggle: "记住放大镜的上次缩放",
         loupeDefaultZoomLabel: "放大镜默认缩放",
@@ -3128,6 +3180,10 @@ extension ScreenshotFeatureStrings {
         markPaste: "貼上",
         markDuplicate: "複製",
         markDelete: "刪除",
+        textStyleLabel: "文字樣式",
+        textStylePlain: "一般",
+        textStylePill: "膠囊",
+        textStyleOutline: "描邊",
         loupeStartsOnToggle: "開始選取時啟用放大鏡",
         loupeRememberZoomToggle: "記住放大鏡上次的縮放",
         loupeDefaultZoomLabel: "放大鏡預設縮放",
@@ -3350,6 +3406,10 @@ extension ScreenshotFeatureStrings {
         markPaste: "貼上",
         markDuplicate: "複製",
         markDelete: "刪除",
+        textStyleLabel: "文字樣式",
+        textStylePlain: "一般",
+        textStylePill: "膠囊",
+        textStyleOutline: "描邊",
         loupeStartsOnToggle: "開始選取時啟用放大鏡",
         loupeRememberZoomToggle: "記住放大鏡上次嘅縮放",
         loupeDefaultZoomLabel: "放大鏡預設縮放",
@@ -3571,6 +3631,10 @@ extension ScreenshotFeatureStrings {
         markPaste: "Вставити",
         markDuplicate: "Дублювати",
         markDelete: "Видалити",
+        textStyleLabel: "Стиль тексту",
+        textStylePlain: "Звичайний",
+        textStylePill: "Плашка",
+        textStyleOutline: "Контур",
         loupeStartsOnToggle: "Починати вибір з увімкненою лупою",
         loupeRememberZoomToggle: "Запам’ятовувати останнє збільшення лупи",
         loupeDefaultZoomLabel: "Збільшення лупи за замовчуванням",
@@ -3612,6 +3676,14 @@ extension ScreenshotFeatureStrings {
         case .pixelate: return toolPixelate
         case .blur: return toolBlur
         case .erase: return blurStyleErase
+        }
+    }
+
+    func textStyleTitle(_ style: ScreenshotSupport.TextStyleID) -> String {
+        switch style {
+        case .plain: return textStylePlain
+        case .pill: return textStylePill
+        case .outline: return textStyleOutline
         }
     }
 

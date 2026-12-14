@@ -408,7 +408,7 @@ def main():
           # The fixture holds these values; the editor's observers ride on top.
           + "".join(declaration(editor, prefix).replace("@Published var", "override var", 1) for prefix in [
               "    @Published var selectedID:", "    @Published var tool:",
-              "    @Published var color:", "    @Published var stroke:", "    @Published var textSize:",
+              "    @Published var color:", "    @Published var stroke:", "    @Published var textSize:", "    @Published var textStyle:",
               "    @Published var blurLevel:", "    @Published var blurStyle:", "    @Published var blurTextOnly:",
               "    @Published var arrowStyle:", "    @Published var sticker:",
               "    @Published var spotlightDimStrength:", "    @Published var annotationShadowsEnabled:",

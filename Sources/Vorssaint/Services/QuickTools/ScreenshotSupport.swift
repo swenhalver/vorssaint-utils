@@ -2243,6 +2243,17 @@ enum ScreenshotSupport {
         }
     }
 
+    /// How a caption sits on the capture: plain letters in its colour, its
+    /// letters on a rounded block of that colour, or white letters with a
+    /// dark outline that read on anything.
+    enum TextStyleID: String, CaseIterable {
+        case plain, pill, outline
+
+        static func sanitized(_ raw: String?) -> TextStyleID {
+            TextStyleID(rawValue: raw ?? "") ?? .plain
+        }
+    }
+
     /// What a blur area does to what is under it. Pixelate was the only style
     /// before, so it stays the default.
     enum BlurStyleID: String, CaseIterable {
@@ -2339,6 +2350,7 @@ enum ScreenshotSupport {
         var color: ColorID
         var stroke: StrokeID
         var textSize: Int
+        var textStyle: TextStyleID
         var blurLevel: Int
         var blurStyle: BlurStyleID
         /// A blur area that covers only the text recognized inside it.
@@ -2357,6 +2369,7 @@ enum ScreenshotSupport {
              color: ColorID = .red,
              stroke: StrokeID = .medium,
              textSize: Int = ScreenshotSupport.defaultTextSize,
+             textStyle: TextStyleID = .plain,
              blurLevel: Int = BlurStrength.defaultLevel,
              blurStyle: BlurStyleID = .pixelate,
              blurTextOnly: Bool = false,
@@ -2373,6 +2386,7 @@ enum ScreenshotSupport {
             self.color = color
             self.stroke = stroke
             self.textSize = textSize
+            self.textStyle = textStyle
             self.blurLevel = blurLevel
             self.blurStyle = blurStyle
             self.blurTextOnly = blurTextOnly
@@ -2389,7 +2403,7 @@ enum ScreenshotSupport {
         /// The same mark under a new identity, for copies and duplicates.
         func copy() -> Annotation {
             Annotation(id: UUID(), tool: tool, rect: rect, points: points, text: text,
-                       color: color, stroke: stroke, textSize: textSize,
+                       color: color, stroke: stroke, textSize: textSize, textStyle: textStyle,
                        blurLevel: blurLevel, blurStyle: blurStyle,
                        blurTextOnly: blurTextOnly, arrowStyle: arrowStyle,
                        scribbleSeed: scribbleSeed, number: number,
@@ -2434,6 +2448,7 @@ enum ScreenshotSupport {
         var blurLevel: Int? = nil
         var blurStyle: BlurStyleID? = nil
         var blurTextOnly: Bool? = nil
+        var textStyle: TextStyleID? = nil
     }
 
     static func selectionStyle(for annotation: Annotation) -> SelectionStyle {
@@ -2450,7 +2465,8 @@ enum ScreenshotSupport {
             return SelectionStyle(color: annotation.color,
                                   stroke: nil,
                                   arrowStyle: nil,
-                                  textSize: annotation.textSize)
+                                  textSize: annotation.textSize,
+                                  textStyle: annotation.textStyle)
         case .highlight, .counter, .redact:
             return SelectionStyle(color: annotation.color,
                                   stroke: nil,
@@ -2483,6 +2499,7 @@ enum ScreenshotSupport {
         var fallback: Look
         private(set) var looks: [Tool: Look] = [:]
         var textSize: Int
+        var textStyle: TextStyleID
         var arrowStyle: ArrowStyleID
         var blurLevel: Int
         var blurStyle: BlurStyleID
@@ -2491,6 +2508,7 @@ enum ScreenshotSupport {
 
         init(fallback: Look = Look(color: .red, stroke: .medium),
              textSize: Int = ScreenshotSupport.defaultTextSize,
+             textStyle: TextStyleID = .plain,
              arrowStyle: ArrowStyleID = .filled,
              blurLevel: Int = BlurStrength.defaultLevel,
              blurStyle: BlurStyleID = .pixelate,
@@ -2498,6 +2516,7 @@ enum ScreenshotSupport {
              sticker: StickerID = .check) {
             self.fallback = fallback
             self.textSize = textSize
+            self.textStyle = textStyle
             self.arrowStyle = arrowStyle
             self.blurLevel = blurLevel
             self.blurStyle = blurStyle
@@ -2525,7 +2544,7 @@ enum ScreenshotSupport {
             SelectionStyle(color: self[tool].color, stroke: self[tool].stroke,
                            arrowStyle: arrowStyle, textSize: textSize,
                            blurLevel: blurLevel, blurStyle: blurStyle,
-                           blurTextOnly: blurTextOnly)
+                           blurTextOnly: blurTextOnly, textStyle: textStyle)
         }
 
         /// Only the colours and thicknesses go in the JSON; the one-tool

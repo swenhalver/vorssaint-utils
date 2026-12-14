@@ -12,7 +12,6 @@ struct ScreenshotEditorView: View {
     @ObservedObject private var l10n = L10n.shared
     @StateObject private var keyboard = ScreenshotShortcutContext()
 
-    @FocusState private var textFieldFocused: Bool
     @State private var expansionDragZoom: CGFloat?
     @State private var dragInFlight = false
     @State private var drag = ScreenshotSupport.EditorDrag()
@@ -469,11 +468,6 @@ struct ScreenshotEditorView: View {
                     return
                 }
                 model.endDrag(at: point, isTap: isTap)
-                if model.editingTextID != nil {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                        textFieldFocused = true
-                    }
-                }
             }
     }
 
@@ -685,38 +679,45 @@ struct ScreenshotEditorView: View {
 
     // MARK: - Inline text editing
 
+    /// The caption being typed, over where it will draw. Return starts a
+    /// new line; Escape or a click anywhere off it finishes it. The box
+    /// grows with every line typed.
     @ViewBuilder
     private func textEditorOverlay(zoom: CGFloat) -> some View {
         if let editingID = model.editingTextID,
            let annotation = model.annotations.first(where: { $0.id == editingID }) {
-            let fontSize = max(11, ScreenshotRenderer.fontSize(for: annotation.textSize,
-                                                               scale: model.scale) * zoom)
+            let font = NSFont.systemFont(
+                ofSize: max(11, ScreenshotRenderer.fontSize(for: annotation.textSize, scale: model.scale) * zoom),
+                weight: .semibold)
+            let measured = ScreenshotRenderer.measuredText(
+                model.editingText.isEmpty ? strings.textPlaceholder : model.editingText, font: font)
+            let inset = ScreenshotRenderer.textInset(annotation.textStyle, textSize: annotation.textSize,
+                                                     scale: model.scale)
             let pad = model.backdropPaddingPixels
-            TextField(strings.textPlaceholder, text: $model.editingText)
-                .textFieldStyle(.plain)
-                .font(.system(size: fontSize, weight: .semibold))
-                .foregroundStyle(Color(nsColor: ScreenshotRenderer.nsColor(annotation.color)))
-                .focused($textFieldFocused)
-                .frame(minWidth: 130)
+            let pill = annotation.textStyle == .pill
+            let textColor = switch annotation.textStyle {
+            case .plain: ScreenshotRenderer.nsColor(annotation.color)
+            case .pill: ScreenshotRenderer.pillTextColor(on: annotation.color)
+            case .outline: NSColor.white
+            }
+            ScreenshotInlineTextEditor(text: $model.editingText,
+                                       font: font,
+                                       color: textColor,
+                                       placeholder: strings.textPlaceholder,
+                                       onFinish: { model.commitText(editingID) })
+                .id(editingID)
+                .frame(width: max(124, ceil(measured.width) + 8), height: ceil(measured.height) + 2)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
-                .background(.black.opacity(0.35),
+                .background(pill ? Color(nsColor: ScreenshotRenderer.nsColor(annotation.color))
+                                 : Color.black.opacity(0.35),
                             in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 1)
                 )
-                .offset(x: (annotation.rect.minX + pad) * zoom - 6,
-                        y: (annotation.rect.minY + pad) * zoom - 3)
-                .onAppear {
-                    DispatchQueue.main.async { textFieldFocused = true }
-                }
-                .onSubmit {
-                    model.commitText(editingID)
-                }
-                .onExitCommand {
-                    model.commitText(editingID)
-                }
+                .offset(x: (annotation.rect.minX + 2 + inset.width + pad) * zoom - 6,
+                        y: (annotation.rect.minY + inset.height + pad) * zoom - 3)
         }
     }
 
@@ -1220,6 +1221,7 @@ struct ScreenshotEditorView: View {
                 Divider().frame(height: 16)
                 if showsTextSizeControls {
                     textSizeControl
+                    textStyleMenu
                 } else {
                     HStack(spacing: 3) {
                         ForEach(ScreenshotSupport.StrokeID.allCases, id: \.self) { stroke in
@@ -1414,6 +1416,29 @@ struct ScreenshotEditorView: View {
         .screenshotSafeHelp(strings.fontSizeLabel)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(strings.fontSizeLabel)
+    }
+
+    /// Plain letters, a block behind them or an outline around them.
+    private var textStyleMenu: some View {
+        Menu {
+            Picker(strings.textStyleLabel, selection: $model.textStyle) {
+                ForEach(ScreenshotSupport.TextStyleID.allCases, id: \.self) { style in
+                    Text(strings.textStyleTitle(style)).tag(style)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Text(strings.textStyleTitle(model.textStyle))
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+                .frame(height: 24)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .screenshotSafeHelp(strings.textStyleLabel)
+        .accessibilityLabel(strings.textStyleLabel)
     }
 
     /// Pixelate, blur or erase, picked the way an arrow style is.
@@ -1962,6 +1987,90 @@ private enum ScreenshotArrowStyleSamples {
                                            annotationShadowsEnabled: false)
         image.addRepresentation(bitmap)
         return image
+    }
+}
+
+/// A caption field that takes several lines: Return types a new line, and
+/// Escape hands the caption back like a click off it. Unlike a text field
+/// it never wraps; each line is as long as what is typed on it.
+private struct ScreenshotInlineTextEditor: NSViewRepresentable {
+    @Binding var text: String
+    let font: NSFont
+    let color: NSColor
+    let placeholder: String
+    let onFinish: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> InlineTextView {
+        let view = InlineTextView()
+        view.isRichText = false
+        view.importsGraphics = false
+        view.allowsUndo = true
+        view.drawsBackground = false
+        view.isAutomaticQuoteSubstitutionEnabled = false
+        view.isAutomaticDashSubstitutionEnabled = false
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.widthTracksTextView = false
+        view.textContainer?.containerSize = CGSize(width: CGFloat.greatestFiniteMagnitude,
+                                                   height: CGFloat.greatestFiniteMagnitude)
+        view.isHorizontallyResizable = false
+        view.isVerticallyResizable = false
+        view.string = text
+        view.delegate = context.coordinator
+        apply(to: view)
+        // Typing starts at once, in a new caption or one picked to edit.
+        DispatchQueue.main.async {
+            view.window?.makeFirstResponder(view)
+            view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
+        }
+        return view
+    }
+
+    func updateNSView(_ view: InlineTextView, context: Context) {
+        context.coordinator.parent = self
+        if view.string != text { view.string = text }
+        apply(to: view)
+    }
+
+    private func apply(to view: InlineTextView) {
+        view.font = font
+        view.textColor = color
+        view.insertionPointColor = color
+        view.typingAttributes = [.font: font, .foregroundColor: color]
+        view.placeholder = placeholder
+        view.needsDisplay = true
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: ScreenshotInlineTextEditor
+        init(_ parent: ScreenshotInlineTextEditor) { self.parent = parent }
+
+        func textDidChange(_ notification: Notification) {
+            guard let view = notification.object as? NSTextView else { return }
+            parent.text = view.string
+        }
+
+        func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+            parent.onFinish()
+            return true
+        }
+    }
+
+    /// Draws the placeholder while nothing is typed.
+    final class InlineTextView: NSTextView {
+        var placeholder = ""
+
+        override func draw(_ dirtyRect: NSRect) {
+            super.draw(dirtyRect)
+            guard string.isEmpty, let font else { return }
+            (placeholder as NSString).draw(at: .zero, withAttributes: [
+                .font: font,
+                .foregroundColor: (textColor ?? .white).withAlphaComponent(0.4),
+            ])
+        }
     }
 }
 
