@@ -77,6 +77,10 @@ struct ScreenshotEditorView: View {
         .onChange(of: model.tool) { old, new in
             if old == .expandCanvas, new != .expandCanvas { expansionDragZoom = nil }
         }
+        .onChange(of: model.commandHeld) { _, _ in
+            // Command turns the pointer into Select without a move to show it.
+            if let point = model.hoverImagePoint { updateHoverCursor(at: point) }
+        }
         .onChange(of: model.expansionDraft) { _, draft in
             if draft == nil, !model.expansionRejected { expansionDragZoom = nil }
         }
@@ -438,9 +442,11 @@ struct ScreenshotEditorView: View {
                     dragInFlight = true
                     drag.begin(at: value.startLocation)
                     dragCanvasArea = available
+                    let committedText = model.editingTextID != nil
                     commitEditingTextIfNeeded()
                     model.beginDrag(at: imagePoint(from: value.startLocation, zoom: zoom),
-                                    copying: NSEvent.modifierFlags.contains(.shift))
+                                    copying: NSEvent.modifierFlags.contains(.shift),
+                                    afterCommittingText: committedText)
                     if value.location != value.startLocation {
                         model.continueDrag(to: point, modifiers: Self.dragModifiers)
                     }
@@ -456,8 +462,9 @@ struct ScreenshotEditorView: View {
                 let point = imagePoint(from: value.location, zoom: zoom)
                 drag.update(to: value.location)
                 if model.tool == .expandCanvas { model.continueDrag(to: point) }
-                let isTap = drag.isTap(for: model.tool)
-                if isTap, model.tool == .text || model.tool == .sticker || model.tool == .counter,
+                let tool = model.gestureTool
+                let isTap = drag.isTap(for: tool)
+                if isTap, tool == .text || tool == .sticker || tool == .counter,
                    !CGRect(origin: .zero, size: model.imageSize).contains(point) {
                     return
                 }
@@ -486,10 +493,11 @@ struct ScreenshotEditorView: View {
         // The same rule a press follows: a spotlight region offers only its
         // handles and edge while its tool is active, and expanding the canvas
         // never moves a mark.
-        if model.tool != .select, model.tool != .expandCanvas,
-           model.selectedAnnotationOwns(point, includingInterior: model.tool != .spotlight) {
+        let tool = model.pointerTool
+        if tool != .select, tool != .expandCanvas,
+           model.selectedAnnotationOwns(point, includingInterior: tool != .spotlight) {
             NSCursor.openHand.set()
-        } else if model.tool != .select {
+        } else if tool != .select {
             NSCursor.crosshair.set()
         } else if model.wordIndex(at: point) != nil {
             // Recognized text under the cursor reads as text.
@@ -1033,19 +1041,21 @@ struct ScreenshotEditorView: View {
 
     // MARK: - Bottom row
 
+    /// What the style bar is for: a picked mark's kind, whichever tool is
+    /// active, so a mark touched with a drawing tool shows its own controls;
+    /// the active tool while nothing is picked.
+    private var styleTool: ScreenshotSupport.Tool {
+        guard let selectedID = model.selectedID,
+              let selected = model.annotations.first(where: { $0.id == selectedID })
+        else { return model.tool }
+        return selected.tool
+    }
+
     private var showsColorControls: Bool {
-        switch model.tool {
+        switch styleTool {
         case .arrow, .line, .rect, .ellipse, .freehand, .highlight, .text, .counter, .redact:
             return true
-        case .select:
-            guard let selectedID = model.selectedID,
-                  let selected = model.annotations.first(where: { $0.id == selectedID })
-            else { return false }
-            return selected.tool != .sticker
-                && selected.tool != .image
-                && selected.tool != .pixelate
-                && selected.tool != .spotlight
-        case .sticker, .pixelate, .crop, .spotlight, .image, .expandCanvas:
+        case .select, .sticker, .pixelate, .crop, .spotlight, .image, .expandCanvas:
             return false
         }
     }
@@ -1053,40 +1063,20 @@ struct ScreenshotEditorView: View {
     /// A picked region keeps the dim control, so its strength changes
     /// without going back to the tool.
     private var showsSpotlightControls: Bool {
-        if model.tool == .spotlight { return true }
-        guard model.tool == .select,
-              let selectedID = model.selectedID,
-              let selected = model.annotations.first(where: { $0.id == selectedID })
-        else { return false }
-        return selected.tool == .spotlight
+        styleTool == .spotlight
     }
 
     private var showsBlurControls: Bool {
-        if model.tool == .pixelate { return true }
-        guard model.tool == .select,
-              let selectedID = model.selectedID,
-              let selected = model.annotations.first(where: { $0.id == selectedID })
-        else { return false }
-        return selected.tool == .pixelate
+        styleTool == .pixelate
     }
 
     /// Text takes a point size where shapes take a thickness.
     private var showsTextSizeControls: Bool {
-        if model.tool == .text { return true }
-        guard model.tool == .select,
-              let selectedID = model.selectedID,
-              let selected = model.annotations.first(where: { $0.id == selectedID })
-        else { return false }
-        return selected.tool == .text
+        styleTool == .text
     }
 
     private var showsArrowStyleControls: Bool {
-        if model.tool == .arrow { return true }
-        guard model.tool == .select,
-              let selectedID = model.selectedID,
-              let selected = model.annotations.first(where: { $0.id == selectedID })
-        else { return false }
-        return selected.tool == .arrow
+        styleTool == .arrow
     }
 
     /// Depth only means something when there is another shape to pass. The
@@ -1121,12 +1111,7 @@ struct ScreenshotEditorView: View {
     }
 
     private var showsStickerControls: Bool {
-        if model.tool == .sticker { return true }
-        guard model.tool == .select,
-              let selectedID = model.selectedID,
-              let selected = model.annotations.first(where: { $0.id == selectedID })
-        else { return false }
-        return selected.tool == .sticker
+        styleTool == .sticker
     }
 
     private var bottomRow: some View {

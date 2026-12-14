@@ -55,6 +55,19 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             }
         }
     }
+    /// True while Command is held over the editor, which turns any drawing
+    /// tool into Select until it is let go.
+    @Published private(set) var commandHeld = false
+    /// The tool a press would use now: Select while Command is held, unless
+    /// the active tool works on the whole capture.
+    var pointerTool: ScreenshotSupport.Tool {
+        commandHeld && ![.crop, .expandCanvas].contains(tool) ? .select : tool
+    }
+
+    func commandKeyChanged(_ down: Bool) {
+        if commandHeld != down { commandHeld = down }
+    }
+
     /// Words recognized in the capture and selectable with the select tool.
     @Published private(set) var textWords: [ScreenshotSupport.RecognizedWord] = []
     /// The recognized words joined into the runs text only blur areas cover,
@@ -235,6 +248,12 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
     private var dragRegistered = false
     /// A Shift-press on a mark: moving it drags a copy and leaves the original.
     private var copiesOnMove = false
+    /// The tool a press began with; it stays for that whole drag even if
+    /// Command goes up or down before the release.
+    private(set) var gestureTool: ScreenshotSupport.Tool = .select
+    /// The press ended a text edit. Clicking off text only commits it, so
+    /// that click places no new text, sticker or counter.
+    private var pressCommittedText = false
     /// The pointer's last place in a drag that has moved, and Shift and
     /// Option as they were then. Both are read live: holding or letting go
     /// of a key mid-drag reshapes what is being drawn or resized.
@@ -861,7 +880,10 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
 
     /// `copying` (Shift held at the press) makes moving a mark drag a copy
     /// of it, leaving the original in place. Resizing by a handle ignores it.
-    func beginDrag(at point: CGPoint, copying: Bool = false) {
+    func beginDrag(at point: CGPoint, copying: Bool = false, afterCommittingText: Bool = false) {
+        gestureTool = pointerTool
+        let tool = gestureTool
+        pressCommittedText = afterCommittingText
         dragStart = point
         dragRegistered = false
         copiesOnMove = copying
@@ -976,7 +998,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             continueSelectDrag(to: point)
             return
         }
-        switch tool {
+        switch gestureTool {
         case .select:
             continueSelectDrag(to: point)
         case .crop:
@@ -1098,15 +1120,16 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             editingSelectedAnnotation = false
             lastDragPoint = nil
             dragModifiers = ScreenshotSupport.DragModifiers()
+            pressCommittedText = false
         }
         if editingSelectedAnnotation {
             finishSelectDrag(at: point, isTap: isTap)
             return
         }
-        switch tool {
+        switch gestureTool {
         case .text:
             guard isTap else { return }
-            if selectExistingAnnotation(at: point) { return }
+            if selectExistingAnnotation(at: point) || pressCommittedText { return }
             var annotation = ScreenshotSupport.Annotation(
                 tool: .text, color: color, stroke: stroke, textSize: textSize)
             annotation.rect = ScreenshotRenderer.textBounds("", at: point, textSize: textSize,
@@ -1117,7 +1140,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             editingTextID = annotation.id
         case .sticker:
             guard isTap else { return }
-            if selectExistingAnnotation(at: point) { return }
+            if selectExistingAnnotation(at: point) || pressCommittedText { return }
             registerUndo()
             let bounds = CGRect(origin: .zero, size: imageSize)
             let side = ScreenshotSupport.stickerSide(for: imageSize, scale: scale)
@@ -1133,7 +1156,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             selectedID = annotation.id
         case .counter:
             guard isTap else { return }
-            if selectExistingAnnotation(at: point) { return }
+            if selectExistingAnnotation(at: point) || pressCommittedText { return }
             registerUndo()
             let annotation = ScreenshotSupport.Annotation(
                 tool: .counter,
@@ -1213,9 +1236,11 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
     }
 
     /// A click on an existing mark always means "edit this", even while a
-    /// creation tool is active. Real drags still create with the active tool.
-    /// Sticker selection updates the style picker without mutating the mark;
-    /// text enters its inline editor immediately.
+    /// creation tool is active, and that tool stays active: the mark is
+    /// picked and editable, and the next drag elsewhere draws again. Real
+    /// drags still create with the active tool. Sticker selection updates
+    /// the style picker without mutating the mark; text enters its inline
+    /// editor immediately.
     @discardableResult
     private func selectExistingAnnotation(at point: CGPoint) -> Bool {
         guard let hitID = hitTest(point, includeShapeInteriors: false),
@@ -1229,7 +1254,6 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         selectedID = hitID
         editingTextID = hit.tool == .text ? hitID : nil
         clearTextSelection()
-        tool = .select
         return true
     }
 
@@ -1736,6 +1760,7 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             self.model.dragModifiersChanged(ScreenshotSupport.DragModifiers(
                 shift: flags.contains(.shift), option: flags.contains(.option)))
+            self.model.commandKeyChanged(flags.contains(.command))
             return event
         }
         // Control-scroll adjusts canvas zoom.
@@ -2179,6 +2204,11 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
         alert.addButton(withTitle: strings.cancel)
         alert.alertStyle = .warning
         return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// A Command-Tab away never delivers the key's release here.
+    func windowDidResignKey(_ notification: Notification) {
+        model.commandKeyChanged(false)
     }
 
     func windowWillClose(_ notification: Notification) {

@@ -68,6 +68,12 @@ enum ScreenshotCanvasModelTests {
         var movePoints: [CGPoint] = []
         var undoCoalescing: (key: String, time: TimeInterval)?
         var lastDragPoint: CGPoint?
+        var gestureTool: ScreenshotSupport.Tool = .select
+        var commandHeld = false
+        var pointerTool: ScreenshotSupport.Tool {
+            commandHeld && ![.crop, .expandCanvas].contains(tool) ? .select : tool
+        }
+        var pressCommittedText = false
         var dragModifiers = ScreenshotSupport.DragModifiers()
         static let undoCoalescingInterval: TimeInterval = 1
         var readoutFlashes = 0
@@ -312,6 +318,58 @@ enum ScreenshotCanvasModelTests {
         suite.expect(host.annotations.count == count + 2
                      && host.annotations.last?.rect == CGRect(x: 10, y: 10, width: 30, height: 30),
                      "a Shift-press off any mark draws a circle rather than copying")
+    }
+
+    private static func stayingInTheTool(_ suite: TestSuite) {
+        let host = Host(image: frame(width: 300, height: 300))
+        let box = ScreenshotSupport.Annotation(tool: .rect, rect: CGRect(x: 10, y: 10, width: 60, height: 40))
+        var caption = ScreenshotSupport.Annotation(tool: .text, text: "Hi")
+        caption.rect = CGRect(x: 150, y: 150, width: 40, height: 20)
+        host.annotations = [box, caption]
+        host.tool = .arrow
+        host.beginDrag(at: CGPoint(x: 10, y: 30))
+        host.endDrag(at: CGPoint(x: 10, y: 30), isTap: true)
+        suite.expect(host.tool == .arrow && host.selectedID == box.id && host.annotations.count == 2,
+                     "clicking a mark with a drawing tool picks it and keeps the tool")
+        host.beginDrag(at: CGPoint(x: 25, y: 30))
+        host.continueDrag(to: CGPoint(x: 45, y: 50))
+        host.endDrag(at: CGPoint(x: 45, y: 50), isTap: false)
+        suite.expect(host.annotations.count == 2 && host.annotations[0].rect.origin == CGPoint(x: 30, y: 30),
+                     "the picked mark moves under the drawing tool")
+        host.beginDrag(at: CGPoint(x: 200, y: 50))
+        host.continueDrag(to: CGPoint(x: 260, y: 90))
+        host.endDrag(at: CGPoint(x: 260, y: 90), isTap: false)
+        suite.expect(host.annotations.count == 3 && host.annotations[2].tool == .arrow,
+                     "the next drag on empty canvas draws with the tool")
+
+        host.commandHeld = true
+        host.beginDrag(at: CGPoint(x: 55, y: 45))
+        host.commandHeld = false
+        host.continueDrag(to: CGPoint(x: 65, y: 55))
+        host.endDrag(at: CGPoint(x: 65, y: 55), isTap: false)
+        suite.expect(host.annotations.count == 3 && host.annotations[0].rect.origin == CGPoint(x: 40, y: 40)
+                     && host.tool == .arrow,
+                     "with Command held a drawing tool moves an unpicked mark like Select, through the release")
+        host.commandHeld = true
+        host.tool = .crop
+        suite.expect(host.pointerTool == .crop, "Command leaves crop alone")
+        host.commandHeld = false
+
+        host.tool = .text
+        host.selectedID = nil
+        host.beginDrag(at: CGPoint(x: 160, y: 160))
+        host.endDrag(at: CGPoint(x: 160, y: 160), isTap: true)
+        suite.expect(host.tool == .text && host.editingTextID == caption.id && host.selectedID == caption.id,
+                     "a text-tool click on text edits it")
+        host.commitText(caption.id)
+        host.beginDrag(at: CGPoint(x: 250, y: 250), afterCommittingText: true)
+        host.endDrag(at: CGPoint(x: 250, y: 250), isTap: true)
+        suite.expect(host.annotations.count == 3 && host.editingTextID == nil,
+                     "the click that ends a text edit places no new text")
+        host.beginDrag(at: CGPoint(x: 250, y: 250))
+        host.endDrag(at: CGPoint(x: 250, y: 250), isTap: true)
+        suite.expect(host.annotations.count == 4 && host.editingTextID == host.annotations[3].id,
+                     "the next click places new text")
     }
 
     private static func closingWithInlineText(_ suite: TestSuite) {
@@ -606,6 +664,7 @@ enum ScreenshotCanvasModelTests {
         copyingMarks(suite)
         nudging(suite)
         constrainedDrags(suite)
+        stayingInTheTool(suite)
         let base = ScreenshotCanvasSupportTests.image(width: 40, height: 40)
         let host = Host(image: base)
         let pasted = ScreenshotCanvasSupportTests.image(width: 20, height: 10)

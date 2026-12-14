@@ -38,6 +38,9 @@ enum ScreenshotSpotlightEditingTests {
         var dragStart: CGPoint = .zero
         var dragRegistered = false
         var copiesOnMove = false
+        var gestureTool: ScreenshotSupport.Tool = .select
+        var pointerTool: ScreenshotSupport.Tool { tool }
+        var pressCommittedText = false
         var editingSelectedAnnotation = false
         var cropDraft: CGRect?
         var cropLoupePoint: CGPoint?

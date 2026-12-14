@@ -2666,7 +2666,7 @@ def main():
                                    "    func hitTest(", "    private func refreshDirtyState()"])
           + "}\nstruct Bar {\nlet model: Model\n"
           + "".join(declaration(editor_view, prefix).replace("private var", "var", 1)
-                    for prefix in ["    private var showsColorControls:",
+                    for prefix in ["    private var styleTool:", "    private var showsColorControls:",
                                    "    private var showsSpotlightControls:",
                                    "    private var spotlightDimValue:"])
           + declaration(editor_view, "    private func updateHoverCursor(").replace("private func", "func", 1)
