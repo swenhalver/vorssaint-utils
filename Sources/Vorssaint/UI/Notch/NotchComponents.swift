@@ -712,7 +712,9 @@ extension NotchSurfaceBackground {
             let height = presentation.contourBottom
             let stops = NotchTranslucentTint.stops(height: height, stripHeight: presentation.stripHeight,
                                                    openness: presentation.openness,
-                                                   increasedContrast: contrast == .increased)
+                                                   increasedContrast: contrast == .increased,
+                                                   bodyTint: NotchRestingGlass.level(restingTint,
+                                                                                     fallback: NotchRestingGlass.defaultTint))
                 .map { Gradient.Stop(color: .black.opacity($0.opacity), location: $0.location) }
             // The blur covers only the island's box. Its mask image is drawn
             // again on every frame of a resize, and at the stage's size it
@@ -720,10 +722,11 @@ extension NotchSurfaceBackground {
             let box = presentation.contour.boundingRect.integral
             ZStack(alignment: .topLeading) {
                 if !box.isNull, box.width > 0, box.height > 0 {
-                    NotchTranslucentMaterial(contour: presentation.contour.offsetBy(dx: -box.minX, dy: -box.minY).cgPath,
-                                             plainBlurDim: NotchTranslucentMaterial.openPlainBlurDim)
+                    // Frost, like Transparency, is shared with resting glass.
+                    NotchTranslucentMaterial(contour: presentation.contour.offsetBy(dx: -box.minX, dy: -box.minY).cgPath)
                         .frame(width: box.width, height: box.height)
                         .padding(EdgeInsets(top: box.minY, leading: box.minX, bottom: 0, trailing: 0))
+                        .opacity(NotchRestingGlass.level(restingFrost, fallback: NotchRestingGlass.defaultFrost))
                 }
                 LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom)
                     .frame(height: height)
@@ -742,17 +745,11 @@ extension NotchSurfaceBackground {
 /// window-server blur takes its place there.
 private struct NotchTranslucentMaterial: View {
     let contour: CGPath
-    /// Black over the plain blur, standing in for the darkening the system
-    /// material carries. Resting glass has its own tint, so it takes none.
-    var plainBlurDim: Double = 0
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    /// Keeps the open island's text as readable as on the system material.
-    static let openPlainBlurDim = 0.3
 
     var body: some View {
         if reduceTransparency, NotchPlainBlurView.isAvailable {
-            NotchPlainBlur(contour: contour, dim: plainBlurDim)
+            NotchPlainBlur(contour: contour)
         } else {
             NotchSystemMaterial(contour: contour)
         }
@@ -761,13 +758,11 @@ private struct NotchTranslucentMaterial: View {
 
 private struct NotchPlainBlur: NSViewRepresentable {
     let contour: CGPath
-    let dim: Double
 
     func makeNSView(context: Context) -> NotchPlainBlurView { NotchPlainBlurView() }
 
     func updateNSView(_ view: NotchPlainBlurView, context: Context) {
         view.contour = contour
-        view.dim = dim
     }
 }
 
@@ -779,13 +774,9 @@ private final class NotchPlainBlurView: NSView {
 
     private let backdrop = NotchPlainBlurView.makeBackdrop()
     private let shapeMask = CAShapeLayer()
-    private let dimLayer = CALayer()
 
     var contour: CGPath? {
         didSet { if contour != oldValue { updateLayers() } }
-    }
-    var dim: Double = 0 {
-        didSet { if dim != oldValue { updateLayers() } }
     }
 
     override var isFlipped: Bool { true }
@@ -795,7 +786,6 @@ private final class NotchPlainBlurView: NSView {
         wantsLayer = true
         guard let backdrop else { return }
         backdrop.mask = shapeMask
-        backdrop.addSublayer(dimLayer)
         layer?.addSublayer(backdrop)
     }
 
@@ -812,8 +802,6 @@ private final class NotchPlainBlurView: NSView {
         backdrop?.frame = bounds
         shapeMask.frame = bounds
         shapeMask.path = contour
-        dimLayer.frame = bounds
-        dimLayer.backgroundColor = NSColor.black.withAlphaComponent(min(max(dim, 0), 1)).cgColor
         CATransaction.commit()
     }
 

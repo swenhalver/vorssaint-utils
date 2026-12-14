@@ -265,7 +265,9 @@ struct NotchSettings: View {
                     .disabled(liquidGlassIsOn)
                 switchRow("square.on.square.intersection.dashed", text.restingGlass,
                           caption: text.restingGlassHint, isOn: $restingGlass)
-                if restingGlass {
+                // Transparency and Frost set both the closed glass and the
+                // open translucent background; Liquid Glass draws its own.
+                if restingGlass || (translucentBackground && !liquidGlassIsOn) {
                     // Transparency reads as the opposite of the stored tint.
                     restingGlassSlider(text.restingGlassTransparency, hint: text.restingGlassTransparencyHint,
                                        value: Binding(

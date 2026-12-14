@@ -3436,26 +3436,36 @@ enum NotchRestingGlass {
 /// The black tint over the open island's translucent background, measured in
 /// points from the top: fully black over the camera strip at every island
 /// height (the hover preview is only the strip plus 62 points), then easing
-/// toward the translucent body.
+/// toward the translucent body. The body's black is the Transparency
+/// setting's tint, shared with resting glass.
 enum NotchTranslucentTint {
     static let rampLength: CGFloat = 36
+    /// The body's black when no tint is given.
+    static let defaultBodyTint = 0.38
+    /// The least body black under Increase Contrast.
+    static let increasedContrastBodyTint = 0.7
 
     static func opacity(atDepth depth: CGFloat, stripHeight: CGFloat,
-                        openness: Double, increasedContrast: Bool) -> Double {
+                        openness: Double, increasedContrast: Bool,
+                        bodyTint: Double = defaultBodyTint) -> Double {
         guard depth > stripHeight else { return 1 }
         let ramp = Double(min(1, (depth - stripHeight) / rampLength))
         let eased = ramp * ramp * (3 - 2 * ramp)
-        return 1 - min(1, max(0, openness)) * (increasedContrast ? 0.3 : 0.62) * eased
+        let tint = NotchRestingGlass.level(bodyTint, fallback: defaultBodyTint)
+        let body = increasedContrast ? max(tint, increasedContrastBodyTint) : tint
+        return 1 - min(1, max(0, openness)) * (1 - body) * eased
     }
 
     /// Gradient stops over an island `height` points tall, top to bottom.
     static func stops(height: CGFloat, stripHeight: CGFloat, openness: Double,
-                      increasedContrast: Bool) -> [(location: Double, opacity: Double)] {
+                      increasedContrast: Bool,
+                      bodyTint: Double = defaultBodyTint) -> [(location: Double, opacity: Double)] {
         guard height > 0 else { return [(0, 1), (1, 1)] }
         let depths = [0, stripHeight] + (1...8).map { stripHeight + rampLength * CGFloat($0) / 8 } + [height]
         return depths.filter { $0 >= 0 && $0 <= height }.map {
             (Double($0 / height), opacity(atDepth: $0, stripHeight: stripHeight,
-                                          openness: openness, increasedContrast: increasedContrast))
+                                          openness: openness, increasedContrast: increasedContrast,
+                                          bodyTint: bodyTint))
         }
     }
 }

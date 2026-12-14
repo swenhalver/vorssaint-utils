@@ -1983,6 +1983,15 @@ enum NotchTests {
                 && NotchTranslucentTint.opacity(atDepth: previewStrip + 62, stripHeight: previewStrip,
                                                 openness: 1, increasedContrast: true) > 0.69,
                "below the strip the translucent body opens, less with Increase Contrast")
+        suite.expect(NotchTranslucentTint.opacity(atDepth: previewStrip + 62, stripHeight: previewStrip,
+                                                  openness: 1, increasedContrast: false, bodyTint: 0) == 0
+                && abs(NotchTranslucentTint.opacity(atDepth: previewStrip + 62, stripHeight: previewStrip,
+                                                    openness: 1, increasedContrast: false, bodyTint: 0.8) - 0.8) < 0.001
+                && abs(NotchTranslucentTint.opacity(atDepth: previewStrip + 62, stripHeight: previewStrip,
+                                                    openness: 1, increasedContrast: true, bodyTint: 0) - 0.7) < 0.001
+                && NotchTranslucentTint.opacity(atDepth: 0, stripHeight: previewStrip,
+                                                openness: 1, increasedContrast: false, bodyTint: 0) == 1,
+               "Transparency sets the open body's black, never under the strip or below Increase Contrast's floor")
         func stripIsBlack(islandHeight: CGFloat) -> Bool {
             let stops = NotchTranslucentTint.stops(height: islandHeight, stripHeight: previewStrip,
                                                    openness: 1, increasedContrast: false)
