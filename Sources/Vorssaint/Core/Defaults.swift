@@ -779,6 +779,7 @@ enum DefaultsKey {
     static let screenshotToolOrder = "screenshotToolOrder"
     static let screenshotToolShortcuts = "screenshotToolShortcuts"
     static let screenshotToolShortcutsEnabled = "screenshotToolShortcutsEnabled"
+    static let screenshotHiddenTools = "screenshotHiddenTools" // tools unticked in Editor tools, kept off the rail
     static let screenshotBackdropStyle = "screenshotBackdropStyle"
     static let screenshotBackdropPresets = "screenshotBackdropPresets"
     static let screenshotWatermarkStyle = "screenshotWatermarkStyle"
@@ -2095,6 +2096,7 @@ enum Defaults {
         DefaultsKey.screenshotToolOrder: ScreenshotSupport.Tool.defaultOrderStorage,
         DefaultsKey.screenshotToolShortcutsEnabled: true,
         DefaultsKey.screenshotToolShortcuts: "",
+        DefaultsKey.screenshotHiddenTools: "",
         DefaultsKey.screenshotBackdropStyle: "",
         DefaultsKey.screenshotBackdropPresets: "[]",
         DefaultsKey.screenshotWatermarkStyle: "",
