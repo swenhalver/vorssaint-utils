@@ -227,13 +227,14 @@ struct ScreenshotWatermarkPopover: View {
             }
             HStack(spacing: 8) {
                 sliderLabel(strings.watermarkSizeLabel)
-                Slider(value: sizeBinding, in: 0...1)
+                Slider(value: sizeBinding, in: 0...1, onEditingChanged: model.sliderEditingChanged)
                     .controlSize(.small)
                     .accessibilityLabel(strings.watermarkSizeLabel)
             }
             HStack(spacing: 8) {
                 sliderLabel(strings.watermarkOpacityLabel)
-                Slider(value: opacityBinding, in: ScreenshotSupport.WatermarkStyle.opacityRange)
+                Slider(value: opacityBinding, in: ScreenshotSupport.WatermarkStyle.opacityRange,
+                       onEditingChanged: model.sliderEditingChanged)
                     .controlSize(.small)
                     .accessibilityLabel(strings.watermarkOpacityLabel)
             }
@@ -241,7 +242,8 @@ struct ScreenshotWatermarkPopover: View {
                 sliderLabel(strings.watermarkRotationLabel)
                 Slider(value: rotationBinding,
                        in: ScreenshotSupport.WatermarkStyle.rotationRange,
-                       step: 1)
+                       step: 1,
+                       onEditingChanged: model.sliderEditingChanged)
                     .controlSize(.small)
                     .accessibilityLabel(strings.watermarkRotationLabel)
                     .accessibilityValue("\(Int(model.watermarkStyle.rotation.rounded()))°")

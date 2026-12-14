@@ -53,8 +53,12 @@ enum ScreenshotCanvasModelTests {
         var textRuns: [CGRect]?
         var textWords: [ScreenshotSupport.RecognizedWord] = []
         var carriedRuns: [ObjectIdentifier: [CGRect]] = [:]
-        var undoStack: [(image: CGImage, annotations: [ScreenshotSupport.Annotation])] = []
-        var redoStack: [(image: CGImage, annotations: [ScreenshotSupport.Annotation])] = []
+        typealias HistoryState = (image: CGImage, annotations: [ScreenshotSupport.Annotation],
+                                  look: ScreenshotSupport.CanvasLook)
+        var undoStack: [HistoryState] = []
+        var redoStack: [HistoryState] = []
+        var restoringHistory = false
+        var holdingSlider = false
         static let undoLimit = 60
         /// Mirrors the editor's memory budget: full frames dominate it, and
         /// states sharing one capture are charged once.
@@ -63,11 +67,11 @@ enum ScreenshotCanvasModelTests {
         var isDirty = false
         weak var cleanImage: CGImage?
         var cleanAnnotations: [ScreenshotSupport.SavedAnnotation] = []
-        let backdropStyle = ScreenshotSupport.BackdropStyle()
+        var backdropStyle = ScreenshotSupport.BackdropStyle()
         var cleanBackdropStyle = ScreenshotSupport.BackdropStyle()
-        let watermarkStyle = ScreenshotSupport.WatermarkStyle()
+        var watermarkStyle = ScreenshotSupport.WatermarkStyle()
         var cleanWatermarkStyle = ScreenshotSupport.WatermarkStyle()
-        let annotationShadowsEnabled = false, spotlightDimStrength: CGFloat = 0.5
+        var annotationShadowsEnabled = false, spotlightDimStrength: CGFloat = 0.5
         var cleanAnnotationShadowsEnabled = false, cleanSpotlightDimStrength: CGFloat = 0.5
         var textSelectionAnchor: CGPoint?
         var selectedWordIndexes: [Int] = []
@@ -98,6 +102,8 @@ enum ScreenshotCanvasModelTests {
         @discardableResult
         func ensureBlurSample(_ style: ScreenshotSupport.BlurStyleID, level: Int) -> Bool { true }
         func pruneCarriedRuns() {}
+        func reloadBackdropImageIfNeeded() {}
+        func reloadWatermarkImageIfNeeded() {}
     }
 
     struct CloseController {
@@ -446,6 +452,67 @@ enum ScreenshotCanvasModelTests {
                      "each tool's look is remembered, and an unreadable entry falls back to the tool's default")
     }
 
+    private static func undoingTheLook(_ suite: TestSuite) {
+        let host = Host(image: frame(width: 200, height: 200))
+        let box = ScreenshotSupport.Annotation(tool: .rect, rect: CGRect(x: 10, y: 10, width: 40, height: 30))
+        host.annotations = [box]
+        host.markExported()
+        let original = host.canvasLook
+        host.selectedID = box.id
+        host.annotationShadowsEnabled = true
+        var backdrop = host.backdropStyle
+        backdrop.kind = .preset
+        backdrop.presetID = ScreenshotSupport.BackdropID.allCases.first?.rawValue
+        host.backdropStyle = backdrop
+        suite.expect(host.undoStack.count == 2 && host.isDirty,
+                     "turning on shadows and picking a backdrop are an undo step each")
+
+        host.sliderEditingChanged(true)
+        for padding in stride(from: 0.1, through: 0.9, by: 0.2) { host.backdropStyle.padding = padding }
+        host.sliderEditingChanged(false)
+        host.backdropStyle.padding = 0.2
+        suite.expect(host.undoStack.count == 4, "one slider drag is one undo step, and the next drag another")
+        host.watermarkStyle.kind = .text
+        host.watermarkStyle.text = "D"
+        host.watermarkStyle.text = "Dr"
+        host.watermarkStyle.text = "Draft"
+        host.spotlightDimStrength = 0.6
+        host.spotlightDimStrength = 0.65
+        suite.expect(host.undoStack.count == 7,
+                     "typing a watermark joins one step after choosing it, and a run of dim changes another")
+
+        host.undo()
+        host.undo()
+        suite.expect(host.watermarkStyle.text.isEmpty && host.watermarkStyle.kind == .text
+                     && host.spotlightDimStrength == 0.5 && host.selectedID == box.id,
+                     "undo puts the look back step by step and keeps the picked mark picked")
+        for _ in 0..<5 { host.undo() }
+        suite.expect(host.canvasLook == original && !host.isDirty && host.undoStack.isEmpty
+                     && host.selectedID == box.id,
+                     "undoing every change returns to the exported look, clean")
+        host.redo()
+        host.redo()
+        suite.expect(host.annotationShadowsEnabled && host.backdropStyle == backdrop && host.redoStack.count == 5,
+                     "redo brings the look back")
+
+        host.nudgeSelected(by: CGVector(dx: 5, dy: 0), now: 100)
+        host.undo()
+        suite.expect(host.selectedID == box.id && host.annotations[0].rect.minX == 10,
+                     "undoing a nudge keeps the mark it moved picked")
+        let look = ScreenshotSupport.CanvasLook(backdrop: .init(), watermark: .init(), shadows: false,
+                                                spotlightDim: 0.5)
+        var padded = look
+        padded.backdrop.padding = 0.9
+        var both = padded
+        both.shadows = true
+        var preset = look
+        preset.backdrop.presetID = "x"
+        suite.expect(ScreenshotSupport.lookUndoRun(from: look, to: padded) == "backdrop.padding"
+                     && ScreenshotSupport.lookUndoRun(from: look, to: both) == nil
+                     && ScreenshotSupport.lookUndoRun(from: look, to: preset) == nil,
+                     "only a single value moved by a slider, a colour well or typing joins a run")
+    }
+
     private static func closingWithInlineText(_ suite: TestSuite) {
         let model = Host(image: frame(width: 240, height: 100))
         model.markExported()
@@ -589,8 +656,8 @@ enum ScreenshotCanvasModelTests {
 
         Host.undoByteBudget = frameBytes * 2 + 512
         let mixed = Host(image: frames[5])
-        mixed.undoStack = frames.prefix(2).map { ($0, []) }
-        mixed.redoStack = [(frames[3], [])]
+        mixed.undoStack = frames.prefix(2).map { ($0, [], mixed.canvasLook) }
+        mixed.redoStack = [(frames[3], [], mixed.canvasLook)]
         mixed.undo()
         suite.expect(mixed.undoStack.count + mixed.redoStack.count == 2
                      && mixed.redoStack.last?.image === frames[5],
@@ -600,8 +667,8 @@ enum ScreenshotCanvasModelTests {
                      "the retained redo returns to the previous frame")
 
         let click = Host(image: frames[1])
-        click.undoStack = [(frames[0], [])]
-        click.redoStack = [(frames[2], [])]
+        click.undoStack = [(frames[0], [], click.canvasLook)]
+        click.redoStack = [(frames[2], [], click.canvasLook)]
         let existing = ScreenshotSupport.Annotation(tool: .rect, rect: CGRect(x: 5, y: 5, width: 24, height: 24))
         let start = CGPoint(x: 60, y: 60)
         let end = CGPoint(x: 95, y: 110)
@@ -740,6 +807,7 @@ enum ScreenshotCanvasModelTests {
         constrainedDrags(suite)
         stayingInTheTool(suite)
         rememberingToolStyles(suite)
+        undoingTheLook(suite)
         let base = ScreenshotCanvasSupportTests.image(width: 40, height: 40)
         let host = Host(image: base)
         let pasted = ScreenshotCanvasSupportTests.image(width: 20, height: 10)

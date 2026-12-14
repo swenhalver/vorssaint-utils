@@ -2964,7 +2964,8 @@ enum ScreenshotFeatureTests {
             encoding: .utf8)) ?? ""
         suite.expect(screenshotEditorViewSource.contains("isHovered || isActive ? 0.9 : 0.55"),
                "tool shortcut labels stay visible on idle rail buttons")
-        suite.expect(screenshotEditorViewSource.contains("Slider(value: spotlightDimValue, in: 0...1)\n"),
+        suite.expect(screenshotEditorViewSource.contains(
+            "Slider(value: spotlightDimValue, in: 0...1, onEditingChanged: model.sliderEditingChanged)\n"),
                "the spotlight dim slider stays continuous, so it draws no tick marks")
         suite.expect(screenshotEditorSource.contains("syncControls(to: hit)"),
                "the editor synchronizes controls from the selected annotation")

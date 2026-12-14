@@ -2556,6 +2556,47 @@ enum ScreenshotSupport {
         }
     }
 
+    /// What the capture looks like around and over its marks. Undo keeps it
+    /// with each step, so changing any of it can be taken back.
+    struct CanvasLook: Equatable {
+        var backdrop: BackdropStyle
+        var watermark: WatermarkStyle
+        var shadows: Bool
+        var spotlightDim: CGFloat
+    }
+
+    /// The undo run a change to the look joins. A slider, a colour well or
+    /// typing changes one value over and over and settles into one step for
+    /// it; a choice such as a preset, a kind or a toggle is a step of its
+    /// own (nil).
+    static func lookUndoRun(from old: CanvasLook, to new: CanvasLook) -> String? {
+        var changed: [String] = []
+        if old.shadows != new.shadows { changed.append("shadows") }
+        if old.spotlightDim != new.spotlightDim { changed.append("spotlightDim") }
+        let (a, b) = (old.backdrop, new.backdrop)
+        if a.kind != b.kind || a.presetID != b.presetID || a.imagePath != b.imagePath {
+            changed.append("backdrop")
+        } else if a.colors != b.colors {
+            changed.append("backdrop.colors")
+        }
+        if a.padding != b.padding { changed.append("backdrop.padding") }
+        if a.cornerRadius != b.cornerRadius { changed.append("backdrop.corners") }
+        if a.blur != b.blur { changed.append("backdrop.blur") }
+        let (c, d) = (old.watermark, new.watermark)
+        if c.kind != d.kind || c.imagePath != d.imagePath || c.color != d.color || c.anchor != d.anchor {
+            changed.append("watermark")
+        }
+        if c.text != d.text { changed.append("watermark.text") }
+        if c.size != d.size { changed.append("watermark.size") }
+        if c.opacity != d.opacity { changed.append("watermark.opacity") }
+        if c.rotation != d.rotation { changed.append("watermark.rotation") }
+        let continuous: Set = ["spotlightDim", "backdrop.colors", "backdrop.padding", "backdrop.corners",
+                               "backdrop.blur", "watermark.text", "watermark.size", "watermark.opacity",
+                               "watermark.rotation"]
+        guard changed.count == 1, let run = changed.first, continuous.contains(run) else { return nil }
+        return run
+    }
+
     /// Which way a selected annotation moves through the drawing order.
     enum LayerMove {
         case forward, backward

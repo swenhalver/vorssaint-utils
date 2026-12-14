@@ -18,6 +18,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         didSet {
             UserDefaults.standard.set(Double(spotlightDimStrength),
                                       forKey: DefaultsKey.screenshotSpotlightDim)
+            lookDidChange { $0.spotlightDim = oldValue }
             refreshDirtyState()
         }
     }
@@ -167,6 +168,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         didSet {
             UserDefaults.standard.set(annotationShadowsEnabled,
                                       forKey: DefaultsKey.screenshotAnnotationShadows)
+            lookDidChange { $0.shadows = oldValue }
             refreshDirtyState()
         }
     }
@@ -177,6 +179,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             UserDefaults.standard.set(backdropStyle.encoded(),
                                       forKey: DefaultsKey.screenshotBackdropStyle)
             reloadBackdropImageIfNeeded()
+            lookDidChange { $0.backdrop = oldValue }
             refreshDirtyState()
         }
     }
@@ -198,6 +201,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             UserDefaults.standard.set(watermarkStyle.encoded(),
                                       forKey: DefaultsKey.screenshotWatermarkStyle)
             reloadWatermarkImageIfNeeded()
+            lookDidChange { $0.watermark = oldValue }
             refreshDirtyState()
         }
     }
@@ -251,8 +255,16 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                                        imageLayerCache: imageLayerCache)
     }
 
-    private var undoStack: [(image: CGImage, annotations: [ScreenshotSupport.Annotation])] = []
-    private var redoStack: [(image: CGImage, annotations: [ScreenshotSupport.Annotation])] = []
+    /// One step of history: the capture, its marks and its look.
+    typealias HistoryState = (image: CGImage, annotations: [ScreenshotSupport.Annotation],
+                              look: ScreenshotSupport.CanvasLook)
+    private var undoStack: [HistoryState] = []
+    private var redoStack: [HistoryState] = []
+    /// True while undo or redo puts a look back, which is no new step.
+    private var restoringHistory = false
+    /// True while a slider is held: its changes join one undo step, however
+    /// long the drag pauses.
+    private var holdingSlider = false
     private static let undoLimit = 60
     /// Undo also stops by memory, so a few full captures on a 5K or 6K
     /// display cannot pile up into gigabytes of history.
@@ -710,25 +722,55 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
 
     // MARK: - Undo
 
-    private func registerUndo(excluding draftID: UUID? = nil) {
+    /// `look` is the look before a change to it, which has already landed.
+    private func registerUndo(excluding draftID: UUID? = nil, look: ScreenshotSupport.CanvasLook? = nil) {
         undoCoalescing = nil
         let previous = draftID.map { id in annotations.filter { $0.id != id } } ?? annotations
-        undoStack.append((baseImage, previous))
+        undoStack.append((baseImage, previous, look ?? canvasLook))
         redoStack.removeAll()
         trimHistory(afterUndo: false)
         isDirty = true
     }
 
     /// One undo step for a run of the same change: a repeat within the
-    /// coalescing interval of the last joins its step instead of adding one.
-    private func registerCoalescedUndo(_ key: String, now: TimeInterval) {
+    /// coalescing interval of the last, or while a slider is held, joins its
+    /// step instead of adding one.
+    private func registerCoalescedUndo(_ key: String, now: TimeInterval,
+                                       look: ScreenshotSupport.CanvasLook? = nil) {
         if let last = undoCoalescing, last.key == key,
-           now - last.time < Self.undoCoalescingInterval {
+           holdingSlider || now - last.time < Self.undoCoalescingInterval {
             undoCoalescing = (key, now)
             return
         }
-        registerUndo()
+        registerUndo(look: look)
         undoCoalescing = (key, now)
+    }
+
+    var canvasLook: ScreenshotSupport.CanvasLook {
+        ScreenshotSupport.CanvasLook(backdrop: backdropStyle, watermark: watermarkStyle,
+                                     shadows: annotationShadowsEnabled,
+                                     spotlightDim: spotlightDimStrength)
+    }
+
+    /// Makes a change to the look an undo step. `revert` turns the look now
+    /// back into the one before the change.
+    private func lookDidChange(_ revert: (inout ScreenshotSupport.CanvasLook) -> Void) {
+        guard !restoringHistory else { return }
+        var previous = canvasLook
+        revert(&previous)
+        guard previous != canvasLook else { return }
+        if let run = ScreenshotSupport.lookUndoRun(from: previous, to: canvasLook) {
+            registerCoalescedUndo(run, now: ProcessInfo.processInfo.systemUptime, look: previous)
+        } else {
+            registerUndo(look: previous)
+        }
+    }
+
+    /// A slider was pressed or let go. Letting go ends its undo step, so
+    /// the next drag is a step of its own.
+    func sliderEditingChanged(_ editing: Bool) {
+        holdingSlider = editing
+        if !editing { undoCoalescing = nil }
     }
 
     /// Both directions share one budget. Drop the most distant step first,
@@ -744,8 +786,9 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             if previous == 0 { bytes += image.bytesPerRow * image.height }
             if next == 0 { bytes -= image.bytesPerRow * image.height }
         }
-        func count(_ state: (image: CGImage, annotations: [ScreenshotSupport.Annotation]), by delta: Int) {
+        func count(_ state: HistoryState, by delta: Int) {
             count(state.image, by: delta)
+            // A look is a few short values and is not charged.
             bytes += delta * state.annotations.count * Self.undoAnnotationBytes
             for annotation in state.annotations {
                 if let image = annotation.imageAsset?.image { count(image, by: delta) }
@@ -765,14 +808,14 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
 
     func undo() {
         guard let last = undoStack.popLast() else { return }
-        redoStack.append((baseImage, annotations))
+        redoStack.append((baseImage, annotations, canvasLook))
         trimHistory(afterUndo: true)
         restore(last)
     }
 
     func redo() {
         guard let next = redoStack.popLast() else { return }
-        undoStack.append((baseImage, annotations))
+        undoStack.append((baseImage, annotations, canvasLook))
         trimHistory(afterUndo: false)
         restore(next)
     }
@@ -783,9 +826,15 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         carriedRuns = carriedRuns.filter { live.contains($0.key) }
     }
 
-    private func restore(_ state: (image: CGImage, annotations: [ScreenshotSupport.Annotation])) {
+    private func restore(_ state: HistoryState) {
         cancelCanvasExpansion()
         undoCoalescing = nil
+        restoringHistory = true
+        if backdropStyle != state.look.backdrop { backdropStyle = state.look.backdrop }
+        if watermarkStyle != state.look.watermark { watermarkStyle = state.look.watermark }
+        if annotationShadowsEnabled != state.look.shadows { annotationShadowsEnabled = state.look.shadows }
+        if spotlightDimStrength != state.look.spotlightDim { spotlightDimStrength = state.look.spotlightDim }
+        restoringHistory = false
         if state.image !== baseImage {
             baseImage = state.image
             pixelated = [:]
@@ -799,7 +848,13 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         }
         annotations = state.annotations
         ensureBlurSamplesForAnnotations()
-        selectedID = nil
+        // A picked mark that is still there stays picked, its style shown
+        // as the step left it.
+        if let picked = selectedID.flatMap({ id in annotations.first { $0.id == id } }) {
+            syncControls(to: picked)
+        } else {
+            selectedID = nil
+        }
         editingTextID = nil
         newTextID = nil
         cropDraft = nil

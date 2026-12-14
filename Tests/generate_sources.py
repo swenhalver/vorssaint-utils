@@ -410,7 +410,9 @@ def main():
               "    @Published var selectedID:", "    @Published var tool:",
               "    @Published var color:", "    @Published var stroke:", "    @Published var textSize:",
               "    @Published var blurLevel:", "    @Published var blurStyle:", "    @Published var blurTextOnly:",
-              "    @Published var arrowStyle:", "    @Published var sticker:"])
+              "    @Published var arrowStyle:", "    @Published var sticker:",
+              "    @Published var spotlightDimStrength:", "    @Published var annotationShadowsEnabled:",
+              "    @Published var backdropStyle:", "    @Published var watermarkStyle:"])
           + "".join(declaration(editor, prefix) for prefix in [
               "    func pasteImage(", "    func commitCanvasExpansion(",
               "    private var trimmedEditingText:", "    var hasPendingTextChanges:", "    func commitText(",
@@ -429,7 +431,8 @@ def main():
               "    func dragModifiersChanged(", "    private func showToolStyle()",
               "    private func showStyle(", "    private var styleTarget:",
               "    private func applyStyleToSelection()", "    private func applyBlurToSelection()",
-              "    private func applyStickerToSelection()"])
+              "    private func applyStickerToSelection()", "    var canvasLook:",
+              "    private func lookDidChange(", "    func sliderEditingChanged("])
           + declaration(editor, "    private func continueSelectDrag(").replace("private func", "func", 1)
           + "}\n}\nextension ScreenshotCanvasModelTests.CloseController {\n"
           + declaration(editor, "    func windowShouldClose(")

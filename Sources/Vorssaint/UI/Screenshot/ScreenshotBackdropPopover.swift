@@ -81,6 +81,12 @@ protocol BackdropEditing: ObservableObject {
     var showsBackdrop: Bool { get }
     func saveCurrentBackdropAsPreset()
     func removeBackdropPreset(at index: Int)
+    /// A slider was pressed or let go, so its drag can be one undo step.
+    func sliderEditingChanged(_ editing: Bool)
+}
+
+extension BackdropEditing {
+    func sliderEditingChanged(_ editing: Bool) {}
 }
 
 struct ScreenshotBackdropPopover<Model: BackdropEditing>: View {
@@ -366,7 +372,7 @@ struct ScreenshotBackdropPopover<Model: BackdropEditing>: View {
                     .minimumScaleFactor(0.82)
                     .frame(width: 64, alignment: .leading)
                     .foregroundStyle(model.showsBackdrop ? .secondary : .tertiary)
-                Slider(value: paddingBinding, in: 0...1)
+                Slider(value: paddingBinding, in: 0...1, onEditingChanged: model.sliderEditingChanged)
                     .controlSize(.small)
                     .disabled(!model.showsBackdrop)
             }
@@ -380,7 +386,7 @@ struct ScreenshotBackdropPopover<Model: BackdropEditing>: View {
                     .minimumScaleFactor(0.82)
                     .frame(width: 64, alignment: .leading)
                     .foregroundStyle(.secondary)
-                Slider(value: cornerBinding, in: 0...1)
+                Slider(value: cornerBinding, in: 0...1, onEditingChanged: model.sliderEditingChanged)
                     .controlSize(.small)
             }
             HStack(spacing: 8) {
@@ -393,7 +399,7 @@ struct ScreenshotBackdropPopover<Model: BackdropEditing>: View {
                     .minimumScaleFactor(0.82)
                     .frame(width: 64, alignment: .leading)
                     .foregroundStyle(model.showsBackdrop ? .secondary : .tertiary)
-                Slider(value: blurBinding, in: 0...1)
+                Slider(value: blurBinding, in: 0...1, onEditingChanged: model.sliderEditingChanged)
                     .controlSize(.small)
                     .disabled(!model.showsBackdrop)
             }

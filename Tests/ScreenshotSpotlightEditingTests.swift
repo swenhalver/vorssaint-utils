@@ -82,6 +82,8 @@ enum ScreenshotSpotlightEditingTests {
 
         var registeredUndo = 0
         func registerUndo() { registeredUndo += 1 }
+        var lookChanges = 0
+        func lookDidChange(_ revert: (inout ScreenshotSupport.CanvasLook) -> Void) { lookChanges += 1 }
         func wordIndex(at point: CGPoint) -> Int? { nil }
         func beginSelectDrag(at point: CGPoint) { selectDrags.append(point) }
         @discardableResult
@@ -193,8 +195,9 @@ enum ScreenshotSpotlightEditingTests {
 
         let remembering = Model(image: image)
         remembering.spotlightDimStrength = 0.35
-        suite.expect(UserDefaults.standard.doubles[DefaultsKey.screenshotSpotlightDim] == 0.35,
-               "moving the dim remembers it for the next capture")
+        suite.expect(UserDefaults.standard.doubles[DefaultsKey.screenshotSpotlightDim] == 0.35
+                && remembering.lookChanges == 1,
+               "moving the dim remembers it for the next capture and offers it to undo")
 
         let dimming = Model(image: image)
         let dim = Bar(model: dimming).spotlightDimValue

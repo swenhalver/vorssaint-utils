@@ -1515,7 +1515,7 @@ struct ScreenshotEditorView: View {
             Image(systemName: "sun.max.fill")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
-            Slider(value: spotlightDimValue, in: 0...1)
+            Slider(value: spotlightDimValue, in: 0...1, onEditingChanged: model.sliderEditingChanged)
                 .controlSize(.mini)
                 .frame(width: 84)
             Image(systemName: "moon.fill")
