@@ -85,6 +85,8 @@ enum NotchMusicVisibilityTests {
         var captureControlsCancel: (() -> Void)?
         var captureClose: (() -> Void)?
         var captureClosesOnCollapse = false
+        var returnsFromCapturePage = 0
+        func returnFromCapturePage() { returnsFromCapturePage += 1 }
         var notice: NotchNotice?
         var noticeExpanded = false
         var noticeWork: DispatchWorkItem?

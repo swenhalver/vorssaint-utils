@@ -231,6 +231,11 @@ final class NotchService: ObservableObject {
     private var captureDismiss: (() -> Void)?
     private var captureHover: ((Bool) -> Void)?
     private var captureClosesOnCollapse = false
+    /// The page a capture preview switched the island away from. The island
+    /// returns to it once the preview is gone, so the next time it opens it
+    /// shows what was there before the screenshot, not the Captures page.
+    /// Choosing a page while the preview shows keeps that choice instead.
+    private var pageBeforeCapture: NotchModule?
     private var inside = false {
         didSet { windowHost?.setPointerOver(inside) }
     }
@@ -1633,6 +1638,9 @@ final class NotchService: ObservableObject {
         if !running || self.panel == nil { syncWithPreferences() }
         else { refreshModules() }
         guard let panel else { return }
+        // A page chosen while a capture preview shows is where the island
+        // stays; the preview's own opening sets this again afterwards.
+        if module != nil { pageBeforeCapture = nil }
         let reopening = reopeningDestination
         let useReopeningSurface = module == nil && !expanded && !appPanel && !sections && metric == nil
         let destination = module.flatMap { modules.contains($0) ? $0 : nil } ?? reopening.module
@@ -1719,6 +1727,7 @@ final class NotchService: ObservableObject {
         removeEventMonitors()
         syncVisibleConsumers()
         closeCapture?()
+        returnFromCapturePage()
     }
 
     func toggle() { expanded ? collapse() : open() }
@@ -2820,8 +2829,10 @@ final class NotchService: ObservableObject {
         captureDismiss = dismiss
         captureHover = hover
         captureClosesOnCollapse = closeOnCollapse
+        let pageBefore = pageBeforeCapture ?? (selected == .captures ? nil : selected)
         open(.captures, pinned: keepOpen,
              takeFocus: takeFocus, feedback: false)
+        pageBeforeCapture = pageBefore
         captureHover?(inside)
         return true
     }
@@ -2843,9 +2854,19 @@ final class NotchService: ObservableObject {
         guard captureID == id else { return }
         clearCapture()
         if expanded, selected == .captures, !showingSections, !showingCommandBar {
-            if pinned { refreshPresentation() }
+            if pinned, let page = pageBeforeCapture, modules.contains(page) {
+                open(page, pinned: true, takeFocus: nil, feedback: false)
+            } else if pinned { refreshPresentation() }
             else { collapse() }
         }
+        returnFromCapturePage()
+    }
+
+    /// A closed island goes back to the page the capture preview replaced.
+    private func returnFromCapturePage() {
+        guard let page = pageBeforeCapture, !expanded else { return }
+        pageBeforeCapture = nil
+        if selected == .captures, modules.contains(page) { selected = page }
     }
 
     private func clearCapture() {

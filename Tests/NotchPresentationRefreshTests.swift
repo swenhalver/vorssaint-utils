@@ -190,10 +190,13 @@ enum NotchPresentationRefreshContract {
         var captureDismiss: (() -> Void)?
         var captureHover: ((Bool) -> Void)?
         var captureClosesOnCollapse = false
+        var pageBeforeCapture: NotchModule?
         var routesCaptures = true
-        var openedPages: [(module: NotchModule, takeFocus: Bool)] = []
-        func open(_ module: NotchModule, pinned: Bool, takeFocus: Bool, feedback: Bool) {
+        var openedPages: [(module: NotchModule, takeFocus: Bool?)] = []
+        func open(_ module: NotchModule, pinned: Bool, takeFocus: Bool?, feedback: Bool) {
             openedPages.append((module, takeFocus))
+            pageBeforeCapture = nil
+            selected = module
         }
         var pinned = false
         var showingSections = false
@@ -824,6 +827,29 @@ enum NotchPresentationRefreshContract {
                && contentSize == service.geometry.expandedSize(module: .captures)
                && service.windowHost?.targetSize == contentSize,
                "dismissing a pinned capture clears the preview size and restores the full recent-captures area")
+
+        func showCapture(_ id: UUID) {
+            _ = service.presentCapture(id: id, content: true, height: 210, takeFocus: false,
+                                       closeOnCollapse: false, fallback: {}, close: {},
+                                       dismiss: {}, hover: { _ in })
+        }
+        service.selected = .clipboard
+        service.pinned = true
+        let pinnedReturnID = UUID()
+        showCapture(pinnedReturnID)
+        suite.expect(service.selected == .captures, "a capture preview shows on the Captures page")
+        service.removeCapture(id: pinnedReturnID)
+        suite.expect(service.expanded && service.selected == .clipboard,
+               "a pinned island goes back to the page the capture preview replaced")
+
+        service.pinned = false
+        let firstReturnID = UUID(), secondReturnID = UUID()
+        showCapture(firstReturnID)
+        showCapture(secondReturnID)
+        service.removeCapture(id: secondReturnID)
+        suite.expect(!service.expanded && service.selected == .clipboard && service.pageBeforeCapture == nil,
+               "back-to-back captures close the island on the page from before the first one")
+        service.expanded = true
 
         let simulated = Service()
         simulated.expanded = false

@@ -101,6 +101,7 @@ enum NotchDestinationContract {
         var windowHost: Host? = Host()
         var modules: [NotchModule] = []
         var selected = NotchModule.controls
+        var pageBeforeCapture: NotchModule?
         var selectedMetric: MetricDetailKind?
         var menuBarReading: MenuBarMetric?
         var expanded = false
