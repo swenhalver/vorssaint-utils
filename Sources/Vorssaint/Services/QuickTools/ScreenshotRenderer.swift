@@ -163,7 +163,7 @@ enum ScreenshotRenderer {
                     drawSpotlight(annotations, dimStrength: spotlightDimStrength,
                                   imageSize: imageSize, in: context)
                 }
-            case .select, .crop, .expandCanvas:
+            case .select, .crop, .expandCanvas, .marquee:
                 break
             }
         }
@@ -1076,6 +1076,21 @@ enum ScreenshotRenderer {
         context.clip()
         context.draw(image, in: rect)
         return context.makeImage()
+    }
+
+    /// The capture and its marks as the canvas shows them, at the capture's
+    /// own size: what a pixel selection copies. The watermark, rounding and
+    /// backdrop belong to the export and stay out.
+    static func renderComposite(baseImage: CGImage,
+                                annotations: [ScreenshotSupport.Annotation],
+                                blurSources: BlurSources,
+                                scale: CGFloat,
+                                annotationShadowsEnabled: Bool,
+                                spotlightDimStrength: CGFloat) -> CGImage? {
+        renderFlattened(baseImage: baseImage, annotations: annotations, blurSources: blurSources,
+                        scale: scale, annotationShadowsEnabled: annotationShadowsEnabled,
+                        watermark: ScreenshotSupport.WatermarkStyle(), watermarkImage: nil,
+                        cornerRadius: 0, spotlightDimStrength: spotlightDimStrength)
     }
 
     private static func renderFlattened(baseImage: CGImage,

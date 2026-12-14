@@ -24,6 +24,13 @@ enum ScreenshotCanvasModelTests {
         var selectedIDs: Set<UUID> = []
         var marqueeRect: CGRect?
         var marqueeBase: Set<UUID>?
+        var pixelSelection: ScreenshotPixelSelection?
+        enum PixelDraw { case replace, add, subtract, move }
+        var pixelDraw: PixelDraw?
+        var pixelSelectionBase: ScreenshotPixelSelection?
+        /// What the canvas would show; the base alone unless a test says.
+        var composite: CGImage?
+        func visibleComposite() -> CGImage? { composite ?? baseImage }
         var pressedID: UUID?
         var moveOrigins: [ScreenshotSupport.Annotation] = []
         static var copiedMarks: (annotations: [ScreenshotSupport.Annotation], changeCount: Int)?
@@ -772,6 +779,226 @@ enum ScreenshotCanvasModelTests {
     }
 
     /// A frame of `width`×`height` from a plain context, cheap to fill.
+    /// A picture whose every pixel says where it is: red counts columns
+    /// and green counts rows, from the top left.
+    private static func coordinates(width: Int, height: Int) -> CGImage {
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+                                      bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                      isPlanar: false, colorSpaceName: .deviceRGB,
+                                      bytesPerRow: 0, bitsPerPixel: 0)!
+        for y in 0..<height {
+            for x in 0..<width {
+                bitmap.setColor(NSColor(deviceRed: CGFloat(x) / 255, green: CGFloat(y) / 255, blue: 0, alpha: 1),
+                                atX: x, y: y)
+            }
+        }
+        return bitmap.cgImage!
+    }
+
+    private static func pixelSelectionShapes(_ suite: TestSuite) {
+        typealias Selection = ScreenshotPixelSelection
+        let size = CGSize(width: 100, height: 80)
+        let box = Selection(rect: CGRect(x: 10.4, y: 9.6, width: 30.2, height: 20), in: size)!
+        suite.expect(box.cells == [CGRect(x: 10, y: 10, width: 31, height: 20)] && box.isRectangle
+                     && box.outline.count == 4,
+                     "a drawn rectangle lands on whole pixels and outlines its four sides")
+        suite.expect(Selection(rect: CGRect(x: -20, y: 70, width: 50, height: 40), in: size)?.cells
+                     == [CGRect(x: 0, y: 70, width: 30, height: 10)],
+                     "a rectangle drawn past the edge keeps only its part on the capture")
+        suite.expect(Selection(rect: CGRect(x: 120, y: 10, width: 10, height: 10), in: size) == nil
+                     && Selection(rect: CGRect(x: 10, y: 10, width: 0.2, height: 30), in: size) == nil,
+                     "a rectangle off the capture or thinner than a pixel selects nothing")
+        let joined = Selection.combining(box, with: CGRect(x: 30, y: 20, width: 30, height: 30),
+                                         subtracting: false, in: size)!
+        suite.expect(!joined.isRectangle && joined.boundingBox == CGRect(x: 10, y: 10, width: 50, height: 40)
+                     && joined.contains(CGPoint(x: 12, y: 12)) && joined.contains(CGPoint(x: 55, y: 45))
+                     && !joined.contains(CGPoint(x: 55, y: 12)) && joined.outline.count == 8,
+                     "Shift adds a rectangle: one shape with an L-shaped edge of eight sides")
+        let holed = Selection.combining(box, with: CGRect(x: 20, y: 15, width: 10, height: 10),
+                                        subtracting: true, in: size)!
+        suite.expect(!holed.contains(CGPoint(x: 25, y: 20)) && holed.contains(CGPoint(x: 12, y: 12))
+                     && holed.outline.count == 8 && holed.boundingBox == box.boundingBox,
+                     "Option takes a hole out, outlined inside and out")
+        suite.expect(Selection.combining(box, with: CGRect(x: 0, y: 0, width: 100, height: 80),
+                                         subtracting: true, in: size) == nil
+                     && Selection.combining(nil, with: box.boundingBox, subtracting: true, in: size) == nil,
+                     "taking away everything leaves no selection")
+        let inverted = box.inverting()!
+        suite.expect(inverted.contains(CGPoint(x: 2, y: 2)) && !inverted.contains(CGPoint(x: 20, y: 20))
+                     && inverted.boundingBox == CGRect(origin: .zero, size: size)
+                     && inverted.inverting()?.cells == box.cells,
+                     "inverting selects the rest of the capture, and twice gives the selection back")
+        suite.expect(Selection.all(in: size)?.inverting() == nil,
+                     "inverting the whole capture leaves nothing selected")
+        suite.expect(joined.covers(CGRect(x: 12, y: 12, width: 5, height: 5))
+                     && !joined.covers(CGRect(x: 35, y: 5, width: 10, height: 10)),
+                     "coverage asks for every pixel of the box")
+    }
+
+    private static func selectingPixels(_ suite: TestSuite) {
+        let host = Host(image: coordinates(width: 100, height: 80))
+        host.tool = .marquee
+        host.beginDrag(at: CGPoint(x: 10, y: 10))
+        host.continueDrag(to: CGPoint(x: 40, y: 20), modifiers: ScreenshotSupport.DragModifiers(shift: true))
+        suite.expect(host.pixelSelection?.cells == [CGRect(x: 10, y: 10, width: 30, height: 30)],
+                     "Shift squares the selection while it is drawn")
+        host.continueDrag(to: CGPoint(x: 40, y: 30))
+        host.endDrag(at: CGPoint(x: 40, y: 30), isTap: false)
+        suite.expect(host.pixelSelection?.cells == [CGRect(x: 10, y: 10, width: 30, height: 20)]
+                     && host.undoStack.isEmpty && !host.isDirty,
+                     "a drag selects pixels without an undo step")
+        host.beginDrag(at: CGPoint(x: 30, y: 25), copying: true)
+        host.continueDrag(to: CGPoint(x: 60, y: 50))
+        host.endDrag(at: CGPoint(x: 60, y: 50), isTap: false)
+        suite.expect(host.pixelSelection?.boundingBox == CGRect(x: 10, y: 10, width: 50, height: 40),
+                     "a Shift-drag adds to the selection")
+        host.beginDrag(at: CGPoint(x: 12, y: 12), subtracting: true)
+        host.continueDrag(to: CGPoint(x: 20, y: 20))
+        host.endDrag(at: CGPoint(x: 20, y: 20), isTap: false)
+        suite.expect(host.pixelSelection?.contains(CGPoint(x: 15, y: 15)) == false
+                     && host.pixelSelection?.contains(CGPoint(x: 25, y: 15)) == true,
+                     "an Option-drag takes from the selection, even starting inside it")
+        let before = host.pixelSelection
+        host.beginDrag(at: CGPoint(x: 90, y: 5), copying: true)
+        host.endDrag(at: CGPoint(x: 90, y: 5), isTap: true)
+        suite.expect(host.pixelSelection == before, "a Shift-click leaves the selection as it was")
+        host.beginDrag(at: CGPoint(x: 25, y: 15))
+        host.endDrag(at: CGPoint(x: 25, y: 15), isTap: true)
+        suite.expect(host.pixelSelection == before, "a click inside the selection keeps it")
+        host.beginDrag(at: CGPoint(x: 90, y: 5))
+        host.endDrag(at: CGPoint(x: 90, y: 5), isTap: true)
+        suite.expect(host.pixelSelection == nil, "a click outside the selection clears it")
+
+        host.selectAllPixels()
+        suite.expect(host.pixelSelection?.cells == [CGRect(x: 0, y: 0, width: 100, height: 80)],
+                     "Select All with the selection tool selects every pixel")
+        host.invertPixelSelection()
+        suite.expect(host.pixelSelection == nil, "inverting everything selects nothing")
+        host.invertPixelSelection()
+        suite.expect(host.pixelSelection?.boundingBox == CGRect(x: 0, y: 0, width: 100, height: 80),
+                     "inverting with nothing selected selects the whole capture")
+        host.tool = .arrow
+        suite.expect(host.pixelSelection == nil, "leaving the selection tool drops the selection")
+    }
+
+    private static func editingSelectedPixels(_ suite: TestSuite) {
+        typealias Canvas = ScreenshotCanvasSupportTests
+        let base = coordinates(width: 100, height: 80)
+        let host = Host(image: base)
+        host.tool = .marquee
+        host.beginDrag(at: CGPoint(x: 10, y: 20))
+        host.continueDrag(to: CGPoint(x: 40, y: 50))
+        host.endDrag(at: CGPoint(x: 40, y: 50), isTap: false)
+        let copied = host.selectedPixels()
+        suite.expect(copied?.rect == CGRect(x: 10, y: 20, width: 30, height: 30)
+                     && copied.map { Canvas.pixel($0.image, x: 0, y: 0) } == [10, 20, 0, 255]
+                     && copied.map { Canvas.pixel($0.image, x: 29, y: 29) } == [39, 49, 0, 255],
+                     "copying takes exactly the selected pixels")
+        let holed = ScreenshotPixelSelection.combining(host.pixelSelection, with: CGRect(x: 20, y: 30, width: 10, height: 10),
+                                                       subtracting: true, in: host.imageSize)
+        if let shaped = holed?.copy(of: base) {
+            suite.expect(Canvas.pixel(shaped, x: 15, y: 15)[3] == 0 && Canvas.pixel(shaped, x: 2, y: 2)[3] == 255,
+                         "pixels outside the selection's shape copy as transparent")
+        } else {
+            suite.expect(false, "a selection with a hole copies")
+        }
+
+        // A mark wholly inside goes with the pixels; one reaching out stays.
+        let inside = ScreenshotSupport.Annotation(tool: .rect, rect: CGRect(x: 15, y: 25, width: 10, height: 10))
+        let across = ScreenshotSupport.Annotation(tool: .rect, rect: CGRect(x: 30, y: 30, width: 30, height: 10))
+        host.annotations = [inside, across]
+        suite.expect(host.erasePixelSelection(), "Delete clears a selection")
+        suite.expect(Canvas.pixel(host.baseImage, x: 20, y: 30)[3] == 0
+                     && Canvas.pixel(host.baseImage, x: 50, y: 30) == [50, 30, 0, 255]
+                     && host.annotations.map(\.id) == [across.id] && host.undoStack.count == 1
+                     && host.pixelSelection != nil,
+                     "Delete makes the selected pixels transparent and drops marks inside, in one undo step")
+        host.undo()
+        suite.expect(host.baseImage === base && host.annotations.count == 2,
+                     "undo brings the cleared pixels and marks back")
+
+        // ⌘D lifts a copy into a layer in place; the capture is untouched.
+        host.annotations = []
+        suite.expect(host.liftPixelSelection(cutting: false), "Duplicate lifts the selection")
+        let lifted = host.annotations.last
+        suite.expect(host.baseImage === base && lifted?.tool == .image
+                     && lifted?.rect == CGRect(x: 10, y: 20, width: 30, height: 30)
+                     && host.selectedID == lifted?.id && host.pixelSelection == nil
+                     && host.tool == .marquee && host.undoStack.count == 1,
+                     "Duplicate puts the pixels in a picked layer in place, one undo step, in the same tool")
+        host.undo()
+
+        // A drag inside the selection cuts the pixels and carries them.
+        host.beginDrag(at: CGPoint(x: 0, y: 0))
+        host.continueDrag(to: CGPoint(x: 30, y: 30))
+        host.endDrag(at: CGPoint(x: 30, y: 30), isTap: false)
+        host.beginDrag(at: CGPoint(x: 10, y: 10))
+        host.continueDrag(to: CGPoint(x: 50, y: 40))
+        host.continueDrag(to: CGPoint(x: 60, y: 45))
+        host.endDrag(at: CGPoint(x: 60, y: 45), isTap: false)
+        let moved = host.annotations.last
+        suite.expect(moved?.tool == .image && moved?.rect == CGRect(x: 50, y: 35, width: 30, height: 30)
+                     && Canvas.pixel(host.baseImage, x: 5, y: 5)[3] == 0
+                     && host.undoStack.count == 1 && host.tool == .marquee,
+                     "dragging a selection moves its pixels and leaves transparency, as one undo step")
+        host.undo()
+        suite.expect(host.baseImage === base && host.annotations.isEmpty, "one undo puts a moved selection back")
+
+        // Paste puts copied pixels back where they came from.
+        host.clearPixelSelection()
+        host.beginDrag(at: CGPoint(x: 10, y: 20))
+        host.continueDrag(to: CGPoint(x: 40, y: 50))
+        host.endDrag(at: CGPoint(x: 40, y: 50), isTap: false)
+        guard let pixels = host.selectedPixels() else {
+            suite.expect(false, "the selection copies")
+            return
+        }
+        host.rememberCopiedPixels(pixels.image, rect: pixels.rect, changeCount: NSPasteboard.general.changeCount)
+        suite.expect(host.hasCopiedPixels && !host.hasCopiedMark, "copied pixels replace copied marks")
+        suite.expect(host.pasteCopiedPixels()
+                     && host.annotations.last?.rect == CGRect(x: 26, y: 36, width: 30, height: 30),
+                     "pasting a copy beside its untouched original lands a step aside")
+        suite.expect(host.erasePixelSelection() == false && host.pixelSelection == nil,
+                     "a paste replaces the selection with the pasted layer")
+        host.undo()
+        host.beginDrag(at: CGPoint(x: 10, y: 20))
+        host.continueDrag(to: CGPoint(x: 40, y: 50))
+        host.endDrag(at: CGPoint(x: 40, y: 50), isTap: false)
+        _ = host.erasePixelSelection()
+        suite.expect(host.pasteCopiedPixels()
+                     && host.annotations.last?.rect == CGRect(x: 10, y: 20, width: 30, height: 30),
+                     "after a cut the paste lands exactly where the pixels were")
+        suite.expect(host.pasteCopiedPixels()
+                     && host.annotations.last?.rect == CGRect(x: 26, y: 36, width: 30, height: 30),
+                     "pasting again steps aside from the first paste")
+        while host.canUndo { host.undo() }
+
+        // ⌘K crops to the selection; outside an uneven shape turns clear.
+        host.beginDrag(at: CGPoint(x: 10, y: 20))
+        host.continueDrag(to: CGPoint(x: 40, y: 50))
+        host.endDrag(at: CGPoint(x: 40, y: 50), isTap: false)
+        let mark = ScreenshotSupport.Annotation(tool: .rect, rect: CGRect(x: 20, y: 30, width: 5, height: 5))
+        host.annotations = [mark]
+        suite.expect(host.cropToPixelSelection() && host.imageSize == CGSize(width: 30, height: 30)
+                     && Canvas.pixel(host.baseImage, x: 0, y: 0) == [10, 20, 0, 255]
+                     && host.annotations.first?.rect.origin == CGPoint(x: 10, y: 10)
+                     && host.pixelSelection == nil && host.tool == .marquee,
+                     "Crop to Selection crops to the selection, moving marks with it")
+        host.undo()
+        suite.expect(host.baseImage === base && host.annotations.first?.rect.origin == CGPoint(x: 20, y: 30),
+                     "undo restores the uncropped capture")
+        host.beginDrag(at: CGPoint(x: 10, y: 20))
+        host.continueDrag(to: CGPoint(x: 40, y: 50))
+        host.endDrag(at: CGPoint(x: 40, y: 50), isTap: false)
+        host.beginDrag(at: CGPoint(x: 30, y: 40), copying: true)
+        host.continueDrag(to: CGPoint(x: 60, y: 70))
+        host.endDrag(at: CGPoint(x: 60, y: 70), isTap: false)
+        suite.expect(host.cropToPixelSelection() && host.imageSize == CGSize(width: 50, height: 50)
+                     && Canvas.pixel(host.baseImage, x: 45, y: 5)[3] == 0
+                     && Canvas.pixel(host.baseImage, x: 5, y: 5) == [15, 25, 0, 255],
+                     "cropping to an uneven selection leaves the rest of its box transparent")
+    }
+
     private static func frame(width: Int, height: Int) -> CGImage {
         let context = CGContext(data: nil, width: width, height: height,
                                 bitsPerComponent: 8, bytesPerRow: 0,
@@ -993,6 +1220,9 @@ enum ScreenshotCanvasModelTests {
         undoingTheLook(suite)
         styledCaptions(suite)
         pickingSeveral(suite)
+        pixelSelectionShapes(suite)
+        selectingPixels(suite)
+        editingSelectedPixels(suite)
         let base = ScreenshotCanvasSupportTests.image(width: 40, height: 40)
         let host = Host(image: base)
         let pasted = ScreenshotCanvasSupportTests.image(width: 20, height: 10)

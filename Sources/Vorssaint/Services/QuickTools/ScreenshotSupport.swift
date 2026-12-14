@@ -1495,7 +1495,7 @@ enum ScreenshotSupport {
     /// compact rows when only those fit, and past that the last tools move
     /// behind an overflow button, as toolbar items that do not fit do.
     struct ToolRailLayout: Equatable {
-        var rowHeight: CGFloat = 29
+        var rowHeight: CGFloat = 28
         var spacing: CGFloat = 2
         /// Tools shown as buttons. The ones after them are in the overflow menu.
         var visibleTools: Int
@@ -1508,7 +1508,7 @@ enum ScreenshotSupport {
             // Every tool and the gear.
             if Self.chromeHeight + CGFloat(toolCount + 1) * (rowHeight + spacing) <= height { return }
             // Compact rows still hold all of them in the shortest editor.
-            rowHeight = 23
+            rowHeight = 22
             spacing = 1
             let rows = Int(((height - Self.chromeHeight) / (rowHeight + spacing)).rounded(.down))
             if rows >= toolCount + 1 { return }
@@ -1903,7 +1903,7 @@ enum ScreenshotSupport {
         // Case order is the default rail order and therefore the default
         // mapping for keys 1 through 9. Put the common actions first.
         case select, arrow, pixelate, crop, text, sticker, rect, highlight,
-             freehand, line, ellipse, counter, redact, spotlight, expandCanvas, image
+             freehand, line, ellipse, counter, redact, spotlight, expandCanvas, marquee, image
 
         /// Content-only image annotations never appear in the tool rail.
         static var editorTools: [Tool] { allCases.filter { $0 != .image } }
@@ -1918,7 +1918,8 @@ enum ScreenshotSupport {
         var dragsRect: Bool {
             switch self {
             case .rect, .ellipse, .highlight, .pixelate, .redact, .spotlight: return true
-            case .select, .arrow, .line, .freehand, .text, .sticker, .counter, .crop, .expandCanvas, .image:
+            case .select, .arrow, .line, .freehand, .text, .sticker, .counter, .crop, .expandCanvas,
+                 .marquee, .image:
                 return false
             }
         }
@@ -1928,12 +1929,13 @@ enum ScreenshotSupport {
             dragsRect || self == .sticker || self == .image
         }
 
-        /// The tool a new editor opens with. Select, crop and expand canvas
-        /// act on the capture as a whole and an image is never picked by
-        /// hand, so each falls back to arrow and the editor opens ready to draw.
+        /// The tool a new editor opens with. Select, crop, expand canvas and
+        /// the pixel selection act on the capture as a whole and an image is
+        /// never picked by hand, so each falls back to arrow and the editor
+        /// opens ready to draw.
         static func startingTool(remembered raw: String?) -> Tool {
             let tool = Tool(rawValue: raw ?? "") ?? .arrow
-            return [.select, .crop, .expandCanvas, .image].contains(tool) ? .arrow : tool
+            return [.select, .crop, .expandCanvas, .marquee, .image].contains(tool) ? .arrow : tool
         }
 
         /// Saved ids first, then any tools added by a later version in the
@@ -2008,6 +2010,11 @@ enum ScreenshotSupport {
             let key = Int(shortcut.keyCode)
             if shortcut.modifiers.contains(.command) {
                 // The editor's Command branch also accepts extra modifiers.
+                // Cut, Select All, Crop to Selection and Invert Selection
+                // answer only their exact keys, so ⌃⌥⌘K stays free for a tool.
+                let exact = shortcut.modifiers.intersection(.validMask)
+                if exact == .command, [kVK_ANSI_X, kVK_ANSI_A, kVK_ANSI_K].contains(key) { return true }
+                if exact == [.command, .shift], key == kVK_ANSI_I { return true }
                 return [kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_D, kVK_ANSI_S, kVK_ANSI_Z, kVK_ANSI_P,
                         kVK_ANSI_0, kVK_ANSI_1, kVK_ANSI_Equal, kVK_ANSI_Minus,
                         kVK_Delete, kVK_ForwardDelete, kVK_ANSI_W, kVK_ANSI_Q].contains(key)
@@ -2478,7 +2485,7 @@ enum ScreenshotSupport {
                                   blurLevel: annotation.blurLevel,
                                   blurStyle: annotation.blurStyle,
                                   blurTextOnly: annotation.blurTextOnly)
-        case .sticker, .select, .crop, .spotlight, .expandCanvas, .image:
+        case .sticker, .select, .crop, .spotlight, .expandCanvas, .marquee, .image:
             return SelectionStyle(color: nil,
                                   stroke: nil,
                                   arrowStyle: nil)

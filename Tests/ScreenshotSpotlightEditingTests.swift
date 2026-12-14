@@ -53,6 +53,10 @@ enum ScreenshotSpotlightEditingTests {
         var expansionHandle: ScreenshotSupport.Handle?
         var expansionStartPoint: CGPoint?
         var expansionRejected = false
+        enum PixelDraw { case replace, add, subtract, move }
+        var pixelDraw: PixelDraw?
+        var pixelSelectionBase: ScreenshotPixelSelection?
+        var pixelSelection: ScreenshotPixelSelection?
         let currentDisplayZoom: CGFloat = 1
         var color: ScreenshotSupport.ColorID = .red
         var stroke: ScreenshotSupport.StrokeID = .medium

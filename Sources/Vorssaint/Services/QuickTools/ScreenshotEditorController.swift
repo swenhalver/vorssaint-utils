@@ -43,6 +43,9 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
     /// The box a drag on empty canvas draws with Select; every mark it
     /// touches is picked.
     @Published private(set) var marqueeRect: CGRect?
+    /// The pixels the rectangular selection tool holds, shown with marching
+    /// ants. Copy, cut, delete, crop and duplicate act on them.
+    @Published private(set) var pixelSelection: ScreenshotPixelSelection?
     @Published var editingTextID: UUID? {
         didSet {
             guard editingTextID != oldValue else { return }
@@ -56,6 +59,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         didSet {
             UserDefaults.standard.set(tool.rawValue, forKey: DefaultsKey.screenshotLastTool)
             if oldValue == .expandCanvas, tool != .expandCanvas { cancelCanvasExpansion() }
+            if tool != .marquee { pixelSelection = nil }
             if tool != .select { clearTextSelection() }
             if tool != oldValue, tool != .select {
                 selectedID = nil
@@ -317,6 +321,12 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
     private var moveOrigins: [ScreenshotSupport.Annotation] = []
     /// What was picked when a marquee began; Shift adds the marquee to it.
     private var marqueeBase: Set<UUID>?
+    /// What a press with the selection tool does as it drags.
+    private enum PixelDraw { case replace, add, subtract, move }
+    private var pixelDraw: PixelDraw?
+    /// The pixel selection as it was at a Shift or Option press, which the
+    /// rectangle being drawn adds to or takes from.
+    private var pixelSelectionBase: ScreenshotPixelSelection?
     /// The tool a press began with; it stays for that whole drag even if
     /// Command goes up or down before the release.
     private(set) var gestureTool: ScreenshotSupport.Tool = .select
@@ -741,6 +751,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         selectedID = nil
         editingTextID = nil
         cropDraft = nil
+        pixelSelection = nil
         pruneCarriedRuns()
         ensureBlurSamplesForAnnotations()
         recognizeText()
@@ -876,6 +887,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             recognizeQRCodes()
         }
         annotations = state.annotations
+        if pixelSelection?.bounds.size != imageSize { pixelSelection = nil }
         ensureBlurSamplesForAnnotations()
         // Picked marks that are still there stay picked, the bar showing
         // their style as the step left it.
@@ -1053,7 +1065,10 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
 
     /// `copying` (Shift held at the press) makes moving a mark drag a copy
     /// of it, leaving the original in place. Resizing by a handle ignores it.
-    func beginDrag(at point: CGPoint, copying: Bool = false, afterCommittingText: Bool = false) {
+    /// With the selection tool Shift adds the new rectangle to the selection
+    /// and `subtracting` (Option held at the press) takes it away.
+    func beginDrag(at point: CGPoint, copying: Bool = false, subtracting: Bool = false,
+                   afterCommittingText: Bool = false) {
         gestureTool = pointerTool
         let tool = gestureTool
         pressCommittedText = afterCommittingText
@@ -1118,6 +1133,13 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                 rect: CGRect(origin: .zero, size: imageSize),
                 tolerance: ScreenshotCanvasSupport.expansionGripReach / max(currentDisplayZoom, 0.001))
             expansionStartPoint = expansionHandle == nil ? nil : point
+        case .marquee:
+            if let selection = pixelSelection, !copying, !subtracting, selection.contains(point) {
+                pixelDraw = .move
+            } else {
+                pixelDraw = subtracting ? .subtract : copying ? .add : .replace
+                pixelSelectionBase = copying || subtracting ? pixelSelection : nil
+            }
         case .text, .sticker, .counter, .image:
             break
         }
@@ -1222,9 +1244,35 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                 expansionDraft = ScreenshotCanvasSupport.expandedRect(size: imageSize, handle: handle, point: target)
                 expansionRejected = expansionDraft == nil
             }
+        case .marquee:
+            continuePixelSelectionDrag(to: point, modifiers: modifiers)
         case .text, .sticker, .counter, .image:
             break
         }
+    }
+
+    /// A drag inside the selection lifts its pixels into an image layer and
+    /// carries that, as Preview moves a selection's pixels; anywhere else it
+    /// draws a rectangle that replaces the selection, adds to it or takes
+    /// from it. Shift squares the rectangle.
+    private func continuePixelSelectionDrag(to point: CGPoint, modifiers: ScreenshotSupport.DragModifiers) {
+        guard let draw = pixelDraw else { return }
+        if draw == .move {
+            pixelDraw = nil
+            guard liftPixelSelection(cutting: true) else { return }
+            // The lift is this drag's undo step; the move joins it.
+            gestureTool = .select
+            pressedID = selectedID
+            dragRegistered = true
+            moveOrigins = selectedIndexes.map { annotations[$0] }
+            continueSelectDrag(to: point)
+            return
+        }
+        let rect = ScreenshotSupport.selectionRect(from: dragStart, to: point, square: modifiers.shift)
+        pixelSelection = draw == .replace
+            ? ScreenshotPixelSelection(rect: rect, in: imageSize)
+            : ScreenshotPixelSelection.combining(pixelSelectionBase, with: rect,
+                                                 subtracting: draw == .subtract, in: imageSize)
     }
 
     /// Shift or Option went down or up mid-drag: the drag reshapes at once,
@@ -1385,6 +1433,8 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             lastDragPoint = nil
             dragModifiers = ScreenshotSupport.DragModifiers()
             pressCommittedText = false
+            pixelDraw = nil
+            pixelSelectionBase = nil
         }
         if editingSelectedAnnotation {
             finishSelectDrag(at: point, isTap: isTap)
@@ -1448,6 +1498,11 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             if isTap, let origin = cropSelectionOrigin {
                 cropDraft = origin
             }
+        case .marquee:
+            // A click inside the selection keeps it; any other plain click
+            // clears it. A Shift or Option click leaves it as it was.
+            guard isTap, let draw = pixelDraw, draw != .move else { return }
+            pixelSelection = draw == .replace ? nil : pixelSelectionBase
         }
     }
 
@@ -1587,7 +1642,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                     .contains(point) {
                     return annotation.id
                 }
-            case .select, .crop, .expandCanvas:
+            case .select, .crop, .expandCanvas, .marquee:
                 continue
             }
         }
@@ -1680,6 +1735,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         let picked = selectedIndexes.map { annotations[$0] }
         guard !picked.isEmpty else { return }
         Self.copiedMarks = (picked, NSPasteboard.general.changeCount)
+        Self.copiedPixels = nil
     }
 
     /// Pastes the copied marks centred on `point`, or beside where they
@@ -1810,7 +1866,13 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             return
         }
         // The crop keeps its own pixels, so the frame it came from can go.
-        let cropped = ScreenshotSupport.independentImage(crop) ?? crop
+        replaceWithCrop(ScreenshotSupport.independentImage(crop) ?? crop, from: cropRect)
+        tool = .select
+    }
+
+    /// Makes `cropped`, the part of the capture at `cropRect`, the capture,
+    /// with every mark and recognized word moved along with it. One undo step.
+    private func replaceWithCrop(_ cropped: CGImage, from cropRect: CGRect) {
         registerUndo()
         let previousImage = baseImage
         baseImage = cropped
@@ -1844,9 +1906,166 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         ensureBlurSamplesForAnnotations()
         cropDraft = nil
         selectedID = nil
-        tool = .select
+        pixelSelection = nil
         recognizeText()
         recognizeQRCodes()
+    }
+
+    // MARK: - Pixel selection
+
+    /// Pixels copied from a selection in any editor, kept while the system
+    /// clipboard still holds them, so a paste lands where they came from.
+    private final class CopiedPixels {
+        let image: CGImage
+        var rect: CGRect
+        /// The capture they came from, while it is still the one shown.
+        weak var source: CGImage?
+        let changeCount: Int
+        init(image: CGImage, rect: CGRect, source: CGImage, changeCount: Int) {
+            self.image = image
+            self.rect = rect
+            self.source = source
+            self.changeCount = changeCount
+        }
+    }
+    private static var copiedPixels: CopiedPixels?
+
+    func clearPixelSelection() {
+        pixelSelection = nil
+    }
+
+    /// The whole capture, as ⌘A selects it with the selection tool.
+    func selectAllPixels() {
+        selectedID = nil
+        pixelSelection = ScreenshotPixelSelection.all(in: imageSize)
+    }
+
+    /// Every pixel the selection leaves out; with none, the whole capture.
+    func invertPixelSelection() {
+        selectedID = nil
+        pixelSelection = pixelSelection.map { $0.inverting() } ?? ScreenshotPixelSelection.all(in: imageSize)
+    }
+
+    /// What the canvas shows, marks included, at the capture's size.
+    private func visibleComposite() -> CGImage? {
+        ensureBlurSamplesForAnnotations()
+        return ScreenshotRenderer.renderComposite(baseImage: baseImage, annotations: annotations,
+                                                  blurSources: blurSources, scale: scale,
+                                                  annotationShadowsEnabled: annotationShadowsEnabled,
+                                                  spotlightDimStrength: spotlightDimStrength)
+    }
+
+    /// The selected pixels as the canvas shows them, cut to the selection's
+    /// box and transparent outside it, with where that box sits.
+    func selectedPixels() -> (image: CGImage, rect: CGRect)? {
+        guard let selection = pixelSelection,
+              let image = visibleComposite().flatMap(selection.copy(of:)) else { return nil }
+        return (image, selection.boundingBox)
+    }
+
+    /// Notes pixels just written to the clipboard, so ⌘V puts them back in
+    /// place rather than reading the clipboard's picture into the middle.
+    func rememberCopiedPixels(_ image: CGImage, rect: CGRect, changeCount: Int) {
+        Self.copiedPixels = CopiedPixels(image: image, rect: rect, source: baseImage, changeCount: changeCount)
+        Self.copiedMarks = nil
+    }
+
+    var hasCopiedPixels: Bool {
+        Self.copiedPixels?.changeCount == NSPasteboard.general.changeCount
+    }
+
+    /// Makes every selected pixel of the capture transparent, as Delete does
+    /// with a selection, and drops the marks wholly inside it, which the
+    /// canvas showed as part of those pixels. The selection stays. One undo
+    /// step; false when there is nothing to clear.
+    @discardableResult
+    func erasePixelSelection() -> Bool {
+        guard let selection = pixelSelection, let cleared = selection.clearing(baseImage) else { return false }
+        registerUndo()
+        // A spotlight lights its part and dims the rest, so it stays.
+        annotations.removeAll { $0.tool != .spotlight && selection.covers($0.bounds) }
+        annotations = ScreenshotSupport.renumberingCounters(annotations)
+        selectedID = nil
+        editingTextID = nil
+        baseImage = cleared
+        pixelated = [:]
+        softBlurred = [:]
+        ensureBlurSamplesForAnnotations()
+        return true
+    }
+
+    /// Puts the selected pixels, as the canvas shows them, into a new image
+    /// layer exactly where they were, picked and ready to drag; `cutting`
+    /// also clears them from under it, as dragging a selection does. One
+    /// undo step. The selection gives way to the layer.
+    @discardableResult
+    func liftPixelSelection(cutting: Bool) -> Bool {
+        guard let pixels = selectedPixels() else { return false }
+        if cutting {
+            guard erasePixelSelection() else { return false }
+        } else {
+            registerUndo()
+        }
+        let layer = ScreenshotSupport.Annotation(tool: .image, rect: pixels.rect,
+                                                 imageAsset: ScreenshotSupport.ImageAsset(image: pixels.image))
+        annotations.append(layer)
+        pixelSelection = nil
+        clearTextSelection()
+        editingTextID = nil
+        selectedID = layer.id
+        return true
+    }
+
+    /// Pastes pixels copied from a selection as an image layer where they
+    /// were copied from, or a step aside while the originals or an earlier
+    /// paste still sit exactly there, picked and ready to drag. False when
+    /// the clipboard has moved on since the copy.
+    @discardableResult
+    func pasteCopiedPixels() -> Bool {
+        guard hasCopiedPixels, let copied = Self.copiedPixels else { return false }
+        let bounds = CGRect(origin: .zero, size: imageSize)
+        var rect = copied.rect
+        if !rect.intersects(bounds) {
+            // Another editor's capture can be smaller; the layer lands on this one.
+            rect = ScreenshotCanvasSupport.fittedImageRect(copied.image, canvas: imageSize)
+        }
+        func occupied(_ candidate: CGRect) -> Bool {
+            (copied.source === baseImage && candidate == copied.rect)
+                || annotations.contains { $0.tool == .image && $0.rect == candidate }
+        }
+        var steps = 0
+        while occupied(rect), steps < 64 {
+            rect = rect.offsetBy(dx: duplicateOffset, dy: duplicateOffset)
+            steps += 1
+        }
+        let layer = ScreenshotSupport.Annotation(tool: .image, rect: rect,
+                                                 imageAsset: ScreenshotSupport.ImageAsset(image: copied.image))
+        registerUndo()
+        clearTextSelection()
+        editingTextID = nil
+        pixelSelection = nil
+        if tool != .marquee { tool = .select }
+        annotations.append(layer)
+        selectedID = layer.id
+        return true
+    }
+
+    /// Crops the capture to the selection's box, as ⌘K does in Preview; a
+    /// selection that does not fill its box leaves the rest transparent.
+    /// One undo step. False when the crop would change nothing.
+    @discardableResult
+    func cropToPixelSelection() -> Bool {
+        guard let selection = pixelSelection else { return false }
+        let box = selection.boundingBox
+        let whole = box == CGRect(origin: .zero, size: imageSize)
+        if selection.isRectangle {
+            guard !whole, let crop = baseImage.cropping(to: box) else { return false }
+            replaceWithCrop(ScreenshotSupport.independentImage(crop) ?? crop, from: box)
+        } else {
+            guard let shaped = selection.copy(of: baseImage) else { return false }
+            replaceWithCrop(shaped, from: box)
+        }
+        return true
     }
 
     // MARK: - Output
@@ -2093,11 +2312,9 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
         guard let point = model.hoverImagePoint, let view = window.contentView,
               model.editingTextID == nil, model.tool != .crop, model.tool != .expandCanvas
         else { return false }
-        model.selectForContextMenu(at: point)
-        let hasMark = !model.selectedIDs.isEmpty
         let menu = NSMenu()
         menu.autoenablesItems = false
-        func add(_ title: String, key: String, enabled: Bool, action: @escaping () -> Void) {
+        func add(_ title: String, key: String, enabled: Bool = true, action: @escaping () -> Void) {
             let item = NSMenuItem(title: title, action: #selector(MarkMenuAction.run), keyEquivalent: key)
             let target = MarkMenuAction(action)
             item.target = target
@@ -2105,13 +2322,22 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
             item.isEnabled = enabled
             menu.addItem(item)
         }
+        if model.tool == .marquee, model.pixelSelection?.contains(point) == true {
+            addPixelSelectionItems(to: menu, add)
+            NSMenu.popUpContextMenu(menu, with: event, for: view)
+            return true
+        }
+        model.selectForContextMenu(at: point)
+        let hasMark = !model.selectedIDs.isEmpty
         add(strings.markCopy, key: "", enabled: hasMark) { [weak self] in
             self?.model.copySelectedMark()
         }
         add(strings.markPaste, key: "v", enabled: model.hasCopiedMark || Self.clipboardMayHoldImage()) {
             [weak self] in
             guard let self else { return }
-            if !self.model.pasteCopiedMark(at: point) { self.pasteImageFromClipboard() }
+            if !self.model.pasteCopiedMark(at: point), !self.model.pasteCopiedPixels() {
+                self.pasteImageFromClipboard()
+            }
         }
         add(strings.markDuplicate, key: "d", enabled: hasMark) { [weak self] in
             self?.model.duplicateSelected()
@@ -2123,6 +2349,52 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
         if let delete = menu.items.last { delete.keyEquivalentModifierMask = [] }
         NSMenu.popUpContextMenu(menu, with: event, for: view)
         return true
+    }
+
+    /// The right-click menu inside a pixel selection: the selection's own
+    /// Edit commands, as Preview offers them.
+    private func addPixelSelectionItems(to menu: NSMenu,
+                                        _ add: (String, String, Bool, @escaping () -> Void) -> Void) {
+        add(strings.markCut, "x", true) { [weak self] in self?.cutPixelSelection() }
+        add(strings.markCopy, "c", true) { [weak self] in self?.copyPixelSelection() }
+        add(strings.markPaste, "v", model.hasCopiedMark || model.hasCopiedPixels || Self.clipboardMayHoldImage()) {
+            [weak self] in self?.paste()
+        }
+        add(strings.markDuplicate, "d", true) { [weak self] in self?.model.liftPixelSelection(cutting: false) }
+        menu.addItem(.separator())
+        add(strings.cropToSelection, "k", true) { [weak self] in self?.model.cropToPixelSelection() }
+        add(strings.invertSelection, "I", true) { [weak self] in self?.model.invertPixelSelection() }
+        menu.addItem(.separator())
+        add(strings.markDelete, "\u{8}", true) { [weak self] in self?.model.erasePixelSelection() }
+        if let delete = menu.items.last { delete.keyEquivalentModifierMask = [] }
+    }
+
+    /// Copies the selected pixels as a picture, transparent outside the
+    /// selection, and keeps the editor open for more.
+    @discardableResult
+    private func copyPixelSelection() -> Bool {
+        guard let pixels = model.selectedPixels(),
+              Self.copyClipboardPayload(ClipboardPayload(
+                png: ScreenshotRenderer.pngData(from: pixels.image, scale: model.scale),
+                tiff: ScreenshotRenderer.tiffData(from: pixels.image, scale: model.scale)))
+        else {
+            NSSound.beep()
+            return false
+        }
+        model.rememberCopiedPixels(pixels.image, rect: pixels.rect,
+                                   changeCount: NSPasteboard.general.changeCount)
+        return true
+    }
+
+    /// Copies the selected pixels, then clears them: one undo step.
+    private func cutPixelSelection() {
+        if copyPixelSelection() { model.erasePixelSelection() }
+    }
+
+    /// Copied marks first, then pixels copied from a selection, then
+    /// whatever picture the clipboard holds.
+    private func paste() {
+        if !model.pasteCopiedMark(), !model.pasteCopiedPixels() { pasteImageFromClipboard() }
     }
 
     /// A quick look at the clipboard's types, without reading the image.
@@ -2168,9 +2440,12 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
         if flags.contains(.command) {
             switch key {
             case kVK_ANSI_C:
-                // Text selected on the canvas copies as text and keeps the
-                // editor open; otherwise the capture leaves as an image.
-                if !model.selectedWordIndexes.isEmpty {
+                // A pixel selection copies its pixels and text selected on
+                // the canvas copies as text, both keeping the editor open;
+                // otherwise the capture leaves as an image.
+                if model.pixelSelection != nil {
+                    copyPixelSelection()
+                } else if !model.selectedWordIndexes.isEmpty {
                     copySelectedText()
                 } else if !ScreenshotSupport.editorIgnoresPostedCopy(
                     sourceProcessID: event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) ?? 0,
@@ -2180,14 +2455,37 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
                     copyToClipboard()
                 }
                 return true
+            case kVK_ANSI_X:
+                guard flags.isDisjoint(with: [.shift, .option, .control]) else { return false }
+                if model.pixelSelection != nil {
+                    cutPixelSelection()
+                } else if !model.selectedIDs.isEmpty {
+                    model.copySelectedMark()
+                    model.deleteSelected()
+                } else {
+                    return false
+                }
+                return true
             case kVK_ANSI_V:
-                if !model.pasteCopiedMark() { pasteImageFromClipboard() }
+                paste()
                 return true
             case kVK_ANSI_D:
-                model.duplicateSelected()
+                if !model.liftPixelSelection(cutting: false) { model.duplicateSelected() }
                 return true
             case kVK_ANSI_A:
-                model.selectAll()
+                // With the selection tool ⌘A selects every pixel; elsewhere
+                // it picks every mark.
+                if model.tool == .marquee { model.selectAllPixels() } else { model.selectAll() }
+                return true
+            case kVK_ANSI_K:
+                guard flags.isDisjoint(with: [.shift, .option, .control]), model.pixelSelection != nil
+                else { return false }
+                if !model.cropToPixelSelection() { NSSound.beep() }
+                return true
+            case kVK_ANSI_I:
+                guard flags.contains(.shift), flags.isDisjoint(with: [.option, .control]),
+                      model.tool == .marquee else { return false }
+                model.invertPixelSelection()
                 return true
             case kVK_ANSI_S:
                 if flags.contains(.shift) { saveAs() } else { save() }
@@ -2211,7 +2509,7 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
 
         switch key {
         case kVK_Delete, kVK_ForwardDelete:
-            model.deleteSelected()
+            if !model.erasePixelSelection() { model.deleteSelected() }
             return true
         case kVK_Return, kVK_ANSI_KeypadEnter:
             if model.tool == .crop, model.cropDraft != nil {
@@ -2225,6 +2523,8 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
                 model.leaveCanvasExpansion()
             } else if model.tool == .crop, model.cropDraft != nil {
                 model.tool = .select
+            } else if model.pixelSelection != nil {
+                model.clearPixelSelection()
             } else if !model.selectedWordIndexes.isEmpty {
                 model.clearTextSelection()
             } else if model.selectedID != nil {

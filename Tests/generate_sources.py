@@ -436,7 +436,14 @@ def main():
               "    func pasteCopiedMark(", "    var hasCopiedMark:", "    func selectForContextMenu(",
               "    private func applyStyleToSelection(", "    private func applyBlurToSelection(",
               "    private func applyStickerToSelection()", "    var canvasLook:",
-              "    private func lookDidChange(", "    func sliderEditingChanged("])
+              "    private func lookDidChange(", "    func sliderEditingChanged(",
+              "    private func continuePixelSelectionDrag(", "    private func replaceWithCrop(",
+              "    private final class CopiedPixels {", "    func clearPixelSelection()",
+              "    func selectAllPixels()", "    func invertPixelSelection()", "    func selectedPixels()",
+              "    func rememberCopiedPixels(", "    var hasCopiedPixels:", "    func erasePixelSelection()",
+              "    func liftPixelSelection(", "    func pasteCopiedPixels()", "    func cropToPixelSelection()"])
+          # One line in the editor, so it cannot be cut out like the rest.
+          + "    private static var copiedPixels: CopiedPixels?\n"
           + declaration(editor, "    private func continueSelectDrag(").replace("private func", "func", 1)
           + "}\n}\nextension ScreenshotCanvasModelTests.CloseController {\n"
           + declaration(editor, "    func windowShouldClose(")

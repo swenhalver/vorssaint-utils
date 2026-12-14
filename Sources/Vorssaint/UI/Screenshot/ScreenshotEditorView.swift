@@ -270,6 +270,14 @@ struct ScreenshotEditorView: View {
             cropLoupeOverlay(zoom: zoom, canvasSize: canvasSize)
         }
         .overlay(alignment: .topLeading) {
+            if let selection = model.pixelSelection {
+                ScreenshotMarchingAnts(outline: selection.outline,
+                                       inset: model.backdropPaddingPixels, zoom: zoom)
+                    .frame(width: canvasSize.width, height: canvasSize.height)
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .topLeading) {
             ZStack(alignment: .topLeading) {
                 positionReadout(zoom: zoom, canvasSize: canvasSize)
             }
@@ -445,6 +453,7 @@ struct ScreenshotEditorView: View {
                     commitEditingTextIfNeeded()
                     model.beginDrag(at: imagePoint(from: value.startLocation, zoom: zoom),
                                     copying: NSEvent.modifierFlags.contains(.shift),
+                                    subtracting: NSEvent.modifierFlags.contains(.option),
                                     afterCommittingText: committedText)
                     if value.location != value.startLocation {
                         model.continueDrag(to: point, modifiers: Self.dragModifiers)
@@ -488,7 +497,10 @@ struct ScreenshotEditorView: View {
         // handles and edge while its tool is active, and expanding the canvas
         // never moves a mark.
         let tool = model.pointerTool
-        if tool != .select, tool != .expandCanvas,
+        if tool == .marquee, model.pixelSelection?.contains(point) == true {
+            // A drag inside the selection carries its pixels.
+            NSCursor.openHand.set()
+        } else if tool != .select, tool != .expandCanvas,
            model.selectedAnnotationOwns(point, includingInterior: tool != .spotlight) {
             NSCursor.openHand.set()
         } else if tool != .select {
@@ -1077,7 +1089,7 @@ struct ScreenshotEditorView: View {
         switch styleTool {
         case .arrow, .line, .rect, .ellipse, .freehand, .highlight, .text, .counter, .redact:
             return true
-        case .select, .sticker, .pixelate, .crop, .spotlight, .image, .expandCanvas:
+        case .select, .sticker, .pixelate, .crop, .spotlight, .image, .expandCanvas, .marquee:
             return false
         }
     }
@@ -1164,9 +1176,44 @@ struct ScreenshotEditorView: View {
             expansionControls
         } else if model.tool == .crop, model.cropDraft != nil {
             cropBar
+        } else if model.tool == .marquee, model.selectedID == nil {
+            pixelSelectionBar
         } else {
             styleBar
         }
+    }
+
+    /// The selection tool's commands, Preview's Tools menu items for a
+    /// selection, with the selection's size beside them.
+    private var pixelSelectionBar: some View {
+        let box = model.pixelSelection?.boundingBox
+        return HStack(spacing: 12) {
+            Button {
+                model.cropToPixelSelection()
+            } label: {
+                Label(strings.cropToSelection, systemImage: "crop")
+            }
+            .disabled(box == nil)
+            .screenshotSafeHelp(strings.cropToSelection + "  (⌘K)")
+            Button {
+                model.invertPixelSelection()
+            } label: {
+                Label(strings.invertSelection, systemImage: "square.dashed.inset.filled")
+            }
+            .screenshotSafeHelp(strings.invertSelection + "  (⇧⌘I)")
+            if let box {
+                Text("\(Int(box.width)) × \(Int(box.height)) px")
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .buttonStyle(.borderless)
+        .font(.system(size: 12, weight: .medium))
+        .labelStyle(.titleAndIcon)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.regularMaterial, in: Capsule(style: .continuous))
+        .shadow(color: .black.opacity(0.16), radius: 12, y: 3)
     }
 
     @State private var expansionFillChoice = 0
@@ -1903,6 +1950,39 @@ private struct ScreenshotEditorSharedLinkView: View {
     }
 }
 
+/// A pixel selection's edge as Preview draws it: black dashes over white
+/// that crawl along the edge, one point wide at any zoom. They hold still
+/// when Reduce Motion is on.
+private struct ScreenshotMarchingAnts: View {
+    let outline: [ScreenshotPixelSelection.Segment]
+    /// The capture's offset inside the canvas, in image pixels.
+    let inset: CGFloat
+    let zoom: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 15, paused: reduceMotion)) { timeline in
+            Canvas { context, _ in
+                var path = Path()
+                for segment in outline {
+                    path.move(to: viewPoint(segment.start))
+                    path.addLine(to: viewPoint(segment.end))
+                }
+                let phase = reduceMotion ? 0
+                    : CGFloat((timeline.date.timeIntervalSinceReferenceDate * 12)
+                        .truncatingRemainder(dividingBy: 8))
+                context.stroke(path, with: .color(.white), lineWidth: 1)
+                context.stroke(path, with: .color(.black),
+                               style: StrokeStyle(lineWidth: 1, dash: [4, 4], dashPhase: -phase))
+            }
+        }
+    }
+
+    private func viewPoint(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: (point.x + inset) * zoom, y: (point.y + inset) * zoom)
+    }
+}
+
 extension ScreenshotSupport.Tool {
     var screenshotSymbolName: String {
         switch self {
@@ -1922,6 +2002,7 @@ extension ScreenshotSupport.Tool {
         case .spotlight: return "viewfinder"
         case .image: return "photo"
         case .expandCanvas: return "arrow.up.left.and.arrow.down.right"
+        case .marquee: return "rectangle.dashed"
         }
     }
 
@@ -1943,6 +2024,7 @@ extension ScreenshotSupport.Tool {
         case .spotlight: return strings.toolSpotlight
         case .image: return strings.pastedImage
         case .expandCanvas: return strings.toolExpandCanvas
+        case .marquee: return strings.toolMarquee
         }
     }
 }
