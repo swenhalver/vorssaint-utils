@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Vorssaint
 
 import AppKit
+import Carbon.HIToolbox
 import Darwin
 
 enum ScreenshotCanvasModelTests {
@@ -65,6 +66,10 @@ enum ScreenshotCanvasModelTests {
         var duplicateOffset: CGFloat { 16 * scale }
         var moveOrigin: CGRect = .zero
         var movePoints: [CGPoint] = []
+        var undoCoalescing: (key: String, time: TimeInterval)?
+        static let undoCoalescingInterval: TimeInterval = 1
+        var readoutFlashes = 0
+        func flashPositionReadout() { readoutFlashes += 1 }
         init(image: CGImage) { baseImage = image }
         func clearTextSelection() {}
         func recognizeText() {}
@@ -189,6 +194,51 @@ enum ScreenshotCanvasModelTests {
                      && host.annotations[2].number == 2 && host.annotations[2].rect.origin == CGPoint(x: 166, y: 166)
                      && host.selectedID == host.annotations[2].id,
                      "Duplicate places a numbered copy beside the mark and selects it")
+    }
+
+    private static func nudging(_ suite: TestSuite) {
+        let host = Host(image: frame(width: 200, height: 200))
+        let box = ScreenshotSupport.Annotation(tool: .rect, rect: CGRect(x: 10, y: 10, width: 40, height: 30))
+        let arrow = ScreenshotSupport.Annotation(tool: .arrow, points: [CGPoint(x: 100, y: 100),
+                                                                      CGPoint(x: 150, y: 120)])
+        host.annotations = [box, arrow]
+        suite.expect(!host.nudgeSelected(by: CGVector(dx: 1, dy: 0), now: 0) && host.undoStack.isEmpty,
+                     "an arrow key with nothing selected moves nothing and leaves the key alone")
+        host.selectedID = box.id
+        for tick in 0..<5 {
+            host.nudgeSelected(by: ScreenshotSupport.nudgeStep(keyCode: kVK_RightArrow, shift: false)!,
+                               now: Double(tick) * 0.05)
+        }
+        host.nudgeSelected(by: ScreenshotSupport.nudgeStep(keyCode: kVK_DownArrow, shift: true)!, now: 0.3)
+        suite.expect(host.annotations[0].rect == CGRect(x: 15, y: 20, width: 40, height: 30)
+                     && host.undoStack.count == 1 && host.readoutFlashes == 6,
+                     "held arrows move the mark a point a press, ten with Shift, as one undo step")
+        host.nudgeSelected(by: CGVector(dx: -1, dy: 0), now: 2)
+        suite.expect(host.undoStack.count == 2, "a nudge after a pause starts a new undo step")
+        host.duplicateSelected()
+        let copy = host.selectedID
+        host.nudgeSelected(by: CGVector(dx: 0, dy: -1), now: 2.1)
+        suite.expect(host.undoStack.count == 4 && host.annotations.first { $0.id == copy }?.rect.minY == 35,
+                     "any other edit between nudges ends the run, so the next nudge is its own step")
+        host.undo()
+        host.undo()
+        suite.expect(host.annotations.map(\.id) == [box.id, arrow.id]
+                     && host.annotations[0].rect.origin == CGPoint(x: 14, y: 20),
+                     "undo walks back the nudges step by step")
+        host.selectedID = arrow.id
+        host.nudgeSelected(by: CGVector(dx: -10, dy: 0), now: 5)
+        suite.expect(host.annotations[1].points == [CGPoint(x: 90, y: 100), CGPoint(x: 140, y: 120)],
+                     "a nudge moves both ends of a line")
+        let plain = GlobalShortcut(keyCode: Int64(kVK_LeftArrow), modifiers: [])
+        let shifted = GlobalShortcut(keyCode: Int64(kVK_UpArrow), modifiers: [.shift])
+        suite.expect(ScreenshotSupport.Tool.isReservedEditorKey(plain)
+                     && ScreenshotSupport.Tool.isReservedEditorKey(shifted)
+                     && ScreenshotSupport.Tool.shortcutTool(
+                        keyCode: Int64(kVK_LeftArrow), modifiers: [], orderRaw: nil,
+                        bindingsRaw: "rect=\(plain.storageValue)", enabled: true) == nil,
+                     "arrow keys can never become tool shortcuts")
+        suite.expect(ScreenshotSupport.nudgeStep(keyCode: kVK_ANSI_A, shift: false) == nil,
+                     "only the four arrows nudge")
     }
 
     private static func closingWithInlineText(_ suite: TestSuite) {
@@ -481,6 +531,7 @@ enum ScreenshotCanvasModelTests {
         spotlightPastTheEdge(suite)
         leavingExpansion(suite)
         copyingMarks(suite)
+        nudging(suite)
         let base = ScreenshotCanvasSupportTests.image(width: 40, height: 40)
         let host = Host(image: base)
         let pasted = ScreenshotCanvasSupportTests.image(width: 20, height: 10)

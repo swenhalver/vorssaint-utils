@@ -1535,6 +1535,19 @@ enum ScreenshotSupport {
     /// Return that applied a crop, or chose Edit in the preview, would copy
     /// the capture and close the editor a moment later. A held ⌘V would
     /// stack copies of the same image exactly under the pasted one.
+    /// How far an arrow key moves the selection, in points: one point, or
+    /// ten with Shift, as Keynote and Figma nudge. Nil for any other key.
+    static func nudgeStep(keyCode: Int, shift: Bool) -> CGVector? {
+        let step: CGFloat = shift ? 10 : 1
+        switch keyCode {
+        case kVK_LeftArrow: return CGVector(dx: -step, dy: 0)
+        case kVK_RightArrow: return CGVector(dx: step, dy: 0)
+        case kVK_UpArrow: return CGVector(dx: 0, dy: -step)
+        case kVK_DownArrow: return CGVector(dx: 0, dy: step)
+        default: return nil
+        }
+    }
+
     static func editorIgnoresRepeatedOutputKey(keyCode: Int, command: Bool, isRepeat: Bool) -> Bool {
         isRepeat && (keyCode == kVK_Return || keyCode == kVK_ANSI_KeypadEnter
             || (command && (keyCode == kVK_ANSI_C || keyCode == kVK_ANSI_V)))
@@ -1989,13 +2002,15 @@ enum ScreenshotSupport {
             let key = Int(shortcut.keyCode)
             if shortcut.modifiers.contains(.command) {
                 // The editor's Command branch also accepts extra modifiers.
-                return [kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_S, kVK_ANSI_Z, kVK_ANSI_P,
+                return [kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_D, kVK_ANSI_S, kVK_ANSI_Z, kVK_ANSI_P,
                         kVK_ANSI_0, kVK_ANSI_1, kVK_ANSI_Equal, kVK_ANSI_Minus,
                         kVK_Delete, kVK_ForwardDelete, kVK_ANSI_W, kVK_ANSI_Q].contains(key)
             }
             return !shortcut.modifiers.hasPrimaryModifier
                 && [kVK_Escape, kVK_Return, kVK_ANSI_KeypadEnter,
-                    kVK_Delete, kVK_ForwardDelete].contains(key)
+                    kVK_Delete, kVK_ForwardDelete,
+                    // The arrows nudge the selection, Shift or not.
+                    kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow].contains(key)
         }
 
         static func shortcutTool(keyCode: Int64, modifiers: GlobalShortcutModifiers,
@@ -2373,6 +2388,13 @@ enum ScreenshotSupport {
                        blurTextOnly: blurTextOnly, arrowStyle: arrowStyle,
                        scribbleSeed: scribbleSeed, number: number,
                        imageAsset: imageAsset, renderReferenceSize: renderReferenceSize)
+        }
+
+        /// The box the mark's geometry spans: its rect, or its points' box.
+        var bounds: CGRect {
+            guard !points.isEmpty else { return rect.standardized }
+            let xs = points.map(\.x), ys = points.map(\.y)
+            return CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
         }
 
         /// The mark's place on the canvas: its bounds, or its points' centre.

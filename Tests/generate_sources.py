@@ -418,7 +418,8 @@ def main():
               "    func selectedAnnotationOwns(", "    private func selectExistingAnnotation(",
               "    private func beginSelectDrag(", "    private func finishSelectDrag(",
               "    private func syncControls(", "    func wordIndex(",
-              "    func duplicateSelected()", "    private func insertMark("])
+              "    func duplicateSelected()", "    private func insertMark(",
+              "    func nudgeSelected(", "    private func registerCoalescedUndo("])
           + declaration(editor, "    private func continueSelectDrag(").replace("private func", "func", 1)
           + "}\n}\nextension ScreenshotCanvasModelTests.CloseController {\n"
           + declaration(editor, "    func windowShouldClose(")

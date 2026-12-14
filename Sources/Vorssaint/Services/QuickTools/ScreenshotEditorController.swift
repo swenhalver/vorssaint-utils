@@ -237,6 +237,14 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
     private var copiesOnMove = false
     private var editingSelectedAnnotation = false
     private var newTextID: UUID?
+    /// True briefly while arrow keys move the selection, so the canvas shows
+    /// where it now sits.
+    @Published private(set) var showsPositionReadout = false
+    private var positionReadoutHide: DispatchWorkItem?
+    /// The last change that may take the next change of the same kind into
+    /// its undo step, such as a held arrow key. Any other undo step ends it.
+    private var undoCoalescing: (key: String, time: TimeInterval)?
+    private static let undoCoalescingInterval: TimeInterval = 1
     /// System uptime of the last press, drag or release in the editor window.
     /// Nothing on screen reads it, so it is not published.
     private(set) var lastPointerActivityUptime: TimeInterval = -.infinity
@@ -632,11 +640,24 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
     // MARK: - Undo
 
     private func registerUndo(excluding draftID: UUID? = nil) {
+        undoCoalescing = nil
         let previous = draftID.map { id in annotations.filter { $0.id != id } } ?? annotations
         undoStack.append((baseImage, previous))
         redoStack.removeAll()
         trimHistory(afterUndo: false)
         isDirty = true
+    }
+
+    /// One undo step for a run of the same change: a repeat within the
+    /// coalescing interval of the last joins its step instead of adding one.
+    private func registerCoalescedUndo(_ key: String, now: TimeInterval) {
+        if let last = undoCoalescing, last.key == key,
+           now - last.time < Self.undoCoalescingInterval {
+            undoCoalescing = (key, now)
+            return
+        }
+        registerUndo()
+        undoCoalescing = (key, now)
     }
 
     /// Both directions share one budget. Drop the most distant step first,
@@ -693,6 +714,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
 
     private func restore(_ state: (image: CGImage, annotations: [ScreenshotSupport.Annotation])) {
         cancelCanvasExpansion()
+        undoCoalescing = nil
         if state.image !== baseImage {
             baseImage = state.image
             pixelated = [:]
@@ -1277,6 +1299,29 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         if newTextID == selectedID { newTextID = nil }
     }
 
+    /// Moves the selection by a step in points, as the arrow keys do. Held
+    /// or repeated presses share one undo step until they pause. False when
+    /// nothing is selected, so the key can do its usual job.
+    @discardableResult
+    func nudgeSelected(by step: CGVector,
+                       now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        guard let selectedID,
+              let index = annotations.firstIndex(where: { $0.id == selectedID }) else { return false }
+        registerCoalescedUndo("nudge \(selectedID)", now: now)
+        annotations[index] = annotations[index].offsetBy(dx: step.dx * scale, dy: step.dy * scale)
+        flashPositionReadout()
+        return true
+    }
+
+    /// Shows the position readout and hides it once nudging pauses.
+    private func flashPositionReadout() {
+        showsPositionReadout = true
+        positionReadoutHide?.cancel()
+        let hide = DispatchWorkItem { [weak self] in self?.showsPositionReadout = false }
+        positionReadoutHide = hide
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: hide)
+    }
+
     /// Moves the selected annotation one step through the drawing order, so a
     /// box drawn last can sit behind text written first. Counters are numbered
     /// by their place in the array, so moving one past another renumbers both,
@@ -1750,6 +1795,13 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
         if ScreenshotSupport.editorIgnoresRepeatedOutputKey(
             keyCode: key, command: flags.contains(.command), isRepeat: event.isARepeat) {
             return true
+        }
+
+        // The arrows nudge a selected mark before anything reads them as a
+        // tool key; with nothing selected they keep their usual job.
+        if flags.isDisjoint(with: [.command, .control, .option]),
+           let step = ScreenshotSupport.nudgeStep(keyCode: key, shift: flags.contains(.shift)) {
+            return model.nudgeSelected(by: step)
         }
 
         let orderRaw = UserDefaults.standard.string(forKey: DefaultsKey.screenshotToolOrder)

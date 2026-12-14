@@ -266,6 +266,14 @@ struct ScreenshotEditorView: View {
         .overlay(alignment: .topLeading) {
             cropLoupeOverlay(zoom: zoom, canvasSize: canvasSize)
         }
+        .overlay(alignment: .topLeading) {
+            ZStack(alignment: .topLeading) {
+                positionReadout(zoom: zoom, canvasSize: canvasSize)
+            }
+            .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading)
+            .allowsHitTesting(false)
+            .animation(.easeOut(duration: 0.18), value: model.showsPositionReadout)
+        }
     }
 
     /// The live backdrop layer, matching exactly what the exporter paints.
@@ -481,6 +489,32 @@ struct ScreenshotEditorView: View {
             NSCursor.iBeam.set()
         } else {
             NSCursor.arrow.set()
+        }
+    }
+
+    // MARK: - Position readout
+
+    /// Where a nudged mark's top left sits, in points, just above it.
+    @ViewBuilder
+    private func positionReadout(zoom: CGFloat, canvasSize: CGSize) -> some View {
+        if model.showsPositionReadout, let selectedID = model.selectedID,
+           let selected = model.annotations.first(where: { $0.id == selectedID }) {
+            let bounds = selected.bounds
+            let pad = model.backdropPaddingPixels
+            let x = Int((bounds.minX / model.scale).rounded())
+            let y = Int((bounds.minY / model.scale).rounded())
+            let above = (bounds.minY + pad) * zoom - 16
+            let below = (bounds.maxY + pad) * zoom + 16
+            Text("x \(x) · y \(y)")
+                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.black.opacity(0.72), in: Capsule(style: .continuous))
+                .fixedSize()
+                .position(x: min(max((bounds.midX + pad) * zoom, 44), max(44, canvasSize.width - 44)),
+                          y: above >= 12 ? above : min(below, max(12, canvasSize.height - 12)))
+                .transition(.opacity)
         }
     }
 
