@@ -18,6 +18,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         didSet {
             UserDefaults.standard.set(Double(spotlightDimStrength),
                                       forKey: DefaultsKey.screenshotSpotlightDim)
+            lookDidChange { $0.spotlightDim = oldValue }
             refreshDirtyState()
         }
     }
@@ -27,7 +28,24 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
     private var expansionHandle: ScreenshotSupport.Handle?
     private var expansionStartPoint: CGPoint?
 
-    @Published var selectedID: UUID?
+    /// The picked mark whose style the bar shows and whose grips appear.
+    /// Setting it picks that mark alone; `selectGroup` picks several.
+    @Published var selectedID: UUID? {
+        didSet {
+            selectedIDs = selectedID.map { [$0] } ?? []
+            // With nothing picked, the bar shows what the active tool draws.
+            if selectedID == nil, oldValue != nil { showToolStyle() }
+        }
+    }
+    /// Every picked mark, the primary `selectedID` among them. Moving,
+    /// nudging, styling, copying and deleting act on all of them.
+    @Published private(set) var selectedIDs: Set<UUID> = []
+    /// The box a drag on empty canvas draws with Select; every mark it
+    /// touches is picked.
+    @Published private(set) var marqueeRect: CGRect?
+    /// The pixels the rectangular selection tool holds, shown with marching
+    /// ants. Copy, cut, delete, crop and duplicate act on them.
+    @Published private(set) var pixelSelection: ScreenshotPixelSelection?
     @Published var editingTextID: UUID? {
         didSet {
             guard editingTextID != oldValue else { return }
@@ -41,6 +59,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         didSet {
             UserDefaults.standard.set(tool.rawValue, forKey: DefaultsKey.screenshotLastTool)
             if oldValue == .expandCanvas, tool != .expandCanvas { cancelCanvasExpansion() }
+            if tool != .marquee { pixelSelection = nil }
             if tool != .select { clearTextSelection() }
             if tool != oldValue, tool != .select {
                 selectedID = nil
@@ -53,8 +72,22 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                 cropDraft = nil
                 cropLoupePoint = nil
             }
+            if tool != oldValue, selectedID == nil { showToolStyle() }
         }
     }
+    /// True while Command is held over the editor, which turns any drawing
+    /// tool into Select until it is let go.
+    @Published private(set) var commandHeld = false
+    /// The tool a press would use now: Select while Command is held, unless
+    /// the active tool works on the whole capture.
+    var pointerTool: ScreenshotSupport.Tool {
+        commandHeld && ![.crop, .expandCanvas].contains(tool) ? .select : tool
+    }
+
+    func commandKeyChanged(_ down: Bool) {
+        if commandHeld != down { commandHeld = down }
+    }
+
     /// Words recognized in the capture and selectable with the select tool.
     @Published private(set) var textWords: [ScreenshotSupport.RecognizedWord] = []
     /// The recognized words joined into the runs text only blur areas cover,
@@ -68,60 +101,95 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
     private var textSelectionAnchor: CGPoint?
     /// A QR code found in the capture, offered as a copy or open action.
     @Published private(set) var qrReading: BarcodeDetector.Reading?
+    // The style bar's values: what the active tool draws next, or a picked
+    // mark's own style. Choosing one edits the picked mark and becomes the
+    // default of that mark's tool, or of the active tool with nothing
+    // picked. Showing one (`showStyle`) changes neither.
     @Published var color: ScreenshotSupport.ColorID {
         didSet {
-            UserDefaults.standard.set(color.rawValue, forKey: DefaultsKey.screenshotLastColor)
-            applyStyleToSelection()
+            guard !showingStyle else { return }
+            for target in styleTargets { toolStyles[target].color = color }
+            applyStyleToSelection(.color)
         }
     }
     @Published var stroke: ScreenshotSupport.StrokeID {
         didSet {
-            UserDefaults.standard.set(stroke.rawValue, forKey: DefaultsKey.screenshotLastStroke)
-            applyStyleToSelection()
+            guard !showingStyle else { return }
+            for target in styleTargets { toolStyles[target].stroke = stroke }
+            applyStyleToSelection(.stroke)
         }
     }
     @Published var textSize: Int {
         didSet {
-            UserDefaults.standard.set(textSize, forKey: DefaultsKey.screenshotLastTextSize)
-            applyStyleToSelection()
+            guard !showingStyle else { return }
+            toolStyles.textSize = textSize
+            applyStyleToSelection(.textSize)
+        }
+    }
+    @Published var textStyle: ScreenshotSupport.TextStyleID {
+        didSet {
+            guard !showingStyle else { return }
+            toolStyles.textStyle = textStyle
+            applyStyleToSelection(.textStyle)
         }
     }
     @Published var blurLevel: Int {
         didSet {
-            UserDefaults.standard.set(blurLevel, forKey: DefaultsKey.screenshotLastBlurLevel)
-            applyBlurToSelection()
+            guard !showingStyle else { return }
+            toolStyles.blurLevel = blurLevel
+            applyBlurToSelection(.blurLevel)
         }
     }
     @Published var blurStyle: ScreenshotSupport.BlurStyleID {
         didSet {
-            UserDefaults.standard.set(blurStyle.rawValue, forKey: DefaultsKey.screenshotLastBlurStyle)
-            applyBlurToSelection()
+            guard !showingStyle else { return }
+            toolStyles.blurStyle = blurStyle
+            applyBlurToSelection(.blurStyle)
         }
     }
     @Published var blurTextOnly: Bool {
         didSet {
-            UserDefaults.standard.set(blurTextOnly, forKey: DefaultsKey.screenshotLastBlurTextOnly)
-            applyBlurToSelection()
+            guard !showingStyle else { return }
+            toolStyles.blurTextOnly = blurTextOnly
+            applyBlurToSelection(.blurTextOnly)
         }
     }
     @Published var arrowStyle: ScreenshotSupport.ArrowStyleID {
         didSet {
-            UserDefaults.standard.set(arrowStyle.rawValue,
-                                      forKey: DefaultsKey.screenshotLastArrowStyle)
-            applyStyleToSelection()
+            guard !showingStyle else { return }
+            toolStyles.arrowStyle = arrowStyle
+            applyStyleToSelection(.arrowStyle)
         }
     }
     @Published var sticker: ScreenshotSupport.StickerID {
         didSet {
-            UserDefaults.standard.set(sticker.rawValue,
-                                      forKey: DefaultsKey.screenshotLastSticker)
+            guard !showingStyle else { return }
+            toolStyles.sticker = sticker
             applyStickerToSelection()
         }
     }
+    /// What each tool draws next, remembered between captures.
+    private var toolStyles: ScreenshotSupport.ToolStyles {
+        didSet {
+            guard toolStyles != oldValue else { return }
+            let defaults = UserDefaults.standard
+            defaults.set(toolStyles.encodedLooks(), forKey: DefaultsKey.screenshotToolStyles)
+            defaults.set(toolStyles.textSize, forKey: DefaultsKey.screenshotLastTextSize)
+            defaults.set(toolStyles.textStyle.rawValue, forKey: DefaultsKey.screenshotLastTextStyle)
+            defaults.set(toolStyles.blurLevel, forKey: DefaultsKey.screenshotLastBlurLevel)
+            defaults.set(toolStyles.blurStyle.rawValue, forKey: DefaultsKey.screenshotLastBlurStyle)
+            defaults.set(toolStyles.blurTextOnly, forKey: DefaultsKey.screenshotLastBlurTextOnly)
+            defaults.set(toolStyles.arrowStyle.rawValue, forKey: DefaultsKey.screenshotLastArrowStyle)
+            defaults.set(toolStyles.sticker.rawValue, forKey: DefaultsKey.screenshotLastSticker)
+        }
+    }
+    /// True while the bar shows a style without anyone choosing it.
+    private var showingStyle = false
     @Published var annotationShadowsEnabled: Bool {
         didSet {
             UserDefaults.standard.set(annotationShadowsEnabled,
                                       forKey: DefaultsKey.screenshotAnnotationShadows)
+            lookDidChange { $0.shadows = oldValue }
             refreshDirtyState()
         }
     }
@@ -132,6 +200,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             UserDefaults.standard.set(backdropStyle.encoded(),
                                       forKey: DefaultsKey.screenshotBackdropStyle)
             reloadBackdropImageIfNeeded()
+            lookDidChange { $0.backdrop = oldValue }
             refreshDirtyState()
         }
     }
@@ -153,6 +222,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             UserDefaults.standard.set(watermarkStyle.encoded(),
                                       forKey: DefaultsKey.screenshotWatermarkStyle)
             reloadWatermarkImageIfNeeded()
+            lookDidChange { $0.watermark = oldValue }
             refreshDirtyState()
         }
     }
@@ -206,8 +276,16 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                                        imageLayerCache: imageLayerCache)
     }
 
-    private var undoStack: [(image: CGImage, annotations: [ScreenshotSupport.Annotation])] = []
-    private var redoStack: [(image: CGImage, annotations: [ScreenshotSupport.Annotation])] = []
+    /// One step of history: the capture, its marks and its look.
+    typealias HistoryState = (image: CGImage, annotations: [ScreenshotSupport.Annotation],
+                              look: ScreenshotSupport.CanvasLook)
+    private var undoStack: [HistoryState] = []
+    private var redoStack: [HistoryState] = []
+    /// True while undo or redo puts a look back, which is no new step.
+    private var restoringHistory = false
+    /// True while a slider is held: its changes join one undo step, however
+    /// long the drag pauses.
+    private var holdingSlider = false
     private static let undoLimit = 60
     /// Undo also stops by memory, so a few full captures on a 5K or 6K
     /// display cannot pile up into gigabytes of history.
@@ -233,11 +311,50 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
     private var cropMoveOrigin: CGRect?
     private var cropSelectionOrigin: CGRect?
     private var dragRegistered = false
+    /// Shift at the press: moving a mark drags a copy and leaves the
+    /// original, and a click without moving adds or drops the mark.
+    private var copiesOnMove = false
+    /// The mark a Select press landed on. What it moves is decided once
+    /// the pointer moves: the whole group when it is in it, else just it.
+    private var pressedID: UUID?
+    /// Each moving mark as it was when the move began.
+    private var moveOrigins: [ScreenshotSupport.Annotation] = []
+    /// What was picked when a marquee began; Shift adds the marquee to it.
+    private var marqueeBase: Set<UUID>?
+    /// What a press with the selection tool does as it drags.
+    private enum PixelDraw { case replace, add, subtract, move }
+    private var pixelDraw: PixelDraw?
+    /// The pixel selection as it was at a Shift or Option press, which the
+    /// rectangle being drawn adds to or takes from.
+    private var pixelSelectionBase: ScreenshotPixelSelection?
+    /// The tool a press began with; it stays for that whole drag even if
+    /// Command goes up or down before the release.
+    private(set) var gestureTool: ScreenshotSupport.Tool = .select
+    /// The press ended a text edit. Clicking off text only commits it, so
+    /// that click places no new text, sticker or counter.
+    private var pressCommittedText = false
+    /// The pointer's last place in a drag that has moved, and Shift and
+    /// Option as they were then. Both are read live: holding or letting go
+    /// of a key mid-drag reshapes what is being drawn or resized.
+    private var lastDragPoint: CGPoint?
+    private var dragModifiers = ScreenshotSupport.DragModifiers()
     private var editingSelectedAnnotation = false
     private var newTextID: UUID?
+    /// True briefly while arrow keys move the selection, so the canvas shows
+    /// where it now sits.
+    @Published private(set) var showsPositionReadout = false
+    private var positionReadoutHide: DispatchWorkItem?
+    /// The last change that may take the next change of the same kind into
+    /// its undo step, such as a held arrow key. Any other undo step ends it.
+    private var undoCoalescing: (key: String, time: TimeInterval)?
+    private static let undoCoalescingInterval: TimeInterval = 1
     /// System uptime of the last press, drag or release in the editor window.
     /// Nothing on screen reads it, so it is not published.
     private(set) var lastPointerActivityUptime: TimeInterval = -.infinity
+
+    /// Where the pointer is over the canvas, in image pixels; nil off it.
+    /// It places the right-click menu's actions, so it is not published.
+    var hoverImagePoint: CGPoint?
 
     func notePointerActivity() {
         lastPointerActivityUptime = ProcessInfo.processInfo.systemUptime
@@ -256,25 +373,44 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         baseImage = image
         self.scale = scale
         let defaults = UserDefaults.standard
-        tool = ScreenshotSupport.Tool.startingTool(
-            remembered: defaults.string(forKey: DefaultsKey.screenshotLastTool))
-        color = ScreenshotSupport.ColorID.sanitized(
-            defaults.string(forKey: DefaultsKey.screenshotLastColor))
-        stroke = ScreenshotSupport.StrokeID.sanitized(
-            defaults.string(forKey: DefaultsKey.screenshotLastStroke))
-        textSize = ScreenshotSupport.sanitizedTextSize(
-            defaults.integer(forKey: DefaultsKey.screenshotLastTextSize))
-        blurLevel = ScreenshotSupport.BlurStrength.startingLevel(
-            remembered: defaults.integer(forKey: DefaultsKey.screenshotLastBlurLevel))
-        blurStyle = ScreenshotSupport.BlurStyleID.sanitized(
-            defaults.string(forKey: DefaultsKey.screenshotLastBlurStyle))
-        blurTextOnly = defaults.bool(forKey: DefaultsKey.screenshotLastBlurTextOnly)
+        let startingTool = ScreenshotSupport.Tool.startingTool(
+            remembered: defaults.string(forKey: DefaultsKey.screenshotLastTool),
+            hiddenRaw: defaults.string(forKey: DefaultsKey.screenshotHiddenTools))
+        tool = startingTool
+        // The colour and thickness last used by any tool, before each tool
+        // kept its own, start every tool nothing was chosen for yet.
+        var styles = ScreenshotSupport.ToolStyles(
+            fallback: .init(color: ScreenshotSupport.ColorID.sanitized(
+                                defaults.string(forKey: DefaultsKey.screenshotLastColor)),
+                            stroke: ScreenshotSupport.StrokeID.sanitized(
+                                defaults.string(forKey: DefaultsKey.screenshotLastStroke))),
+            textSize: ScreenshotSupport.sanitizedTextSize(
+                defaults.integer(forKey: DefaultsKey.screenshotLastTextSize)),
+            textStyle: ScreenshotSupport.TextStyleID.sanitized(
+                defaults.string(forKey: DefaultsKey.screenshotLastTextStyle)),
+            arrowStyle: ScreenshotSupport.ArrowStyleID.sanitized(
+                defaults.string(forKey: DefaultsKey.screenshotLastArrowStyle)),
+            blurLevel: ScreenshotSupport.BlurStrength.startingLevel(
+                remembered: defaults.integer(forKey: DefaultsKey.screenshotLastBlurLevel)),
+            blurStyle: ScreenshotSupport.BlurStyleID.sanitized(
+                defaults.string(forKey: DefaultsKey.screenshotLastBlurStyle)),
+            blurTextOnly: defaults.bool(forKey: DefaultsKey.screenshotLastBlurTextOnly),
+            sticker: ScreenshotSupport.StickerID.sanitized(
+                defaults.string(forKey: DefaultsKey.screenshotLastSticker)))
+        styles.decodeLooks(defaults.string(forKey: DefaultsKey.screenshotToolStyles))
+        toolStyles = styles
+        let barStyle = styles.barStyle(for: startingTool)
+        color = barStyle.color ?? styles.fallback.color
+        stroke = barStyle.stroke ?? styles.fallback.stroke
+        textSize = styles.textSize
+        textStyle = styles.textStyle
+        blurLevel = styles.blurLevel
+        blurStyle = styles.blurStyle
+        blurTextOnly = styles.blurTextOnly
+        arrowStyle = styles.arrowStyle
+        sticker = styles.sticker
         spotlightDimStrength = ScreenshotSupport.sanitizedSpotlightDim(
             CGFloat(defaults.double(forKey: DefaultsKey.screenshotSpotlightDim)))
-        arrowStyle = ScreenshotSupport.ArrowStyleID.sanitized(
-            defaults.string(forKey: DefaultsKey.screenshotLastArrowStyle))
-        sticker = ScreenshotSupport.StickerID.sanitized(
-            defaults.string(forKey: DefaultsKey.screenshotLastSticker))
         annotationShadowsEnabled = defaults.bool(
             forKey: DefaultsKey.screenshotAnnotationShadows)
         let rawStyle = defaults.string(forKey: DefaultsKey.screenshotBackdropStyle) ?? ""
@@ -616,6 +752,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         selectedID = nil
         editingTextID = nil
         cropDraft = nil
+        pixelSelection = nil
         pruneCarriedRuns()
         ensureBlurSamplesForAnnotations()
         recognizeText()
@@ -625,12 +762,55 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
 
     // MARK: - Undo
 
-    private func registerUndo(excluding draftID: UUID? = nil) {
+    /// `look` is the look before a change to it, which has already landed.
+    private func registerUndo(excluding draftID: UUID? = nil, look: ScreenshotSupport.CanvasLook? = nil) {
+        undoCoalescing = nil
         let previous = draftID.map { id in annotations.filter { $0.id != id } } ?? annotations
-        undoStack.append((baseImage, previous))
+        undoStack.append((baseImage, previous, look ?? canvasLook))
         redoStack.removeAll()
         trimHistory(afterUndo: false)
         isDirty = true
+    }
+
+    /// One undo step for a run of the same change: a repeat within the
+    /// coalescing interval of the last, or while a slider is held, joins its
+    /// step instead of adding one.
+    private func registerCoalescedUndo(_ key: String, now: TimeInterval,
+                                       look: ScreenshotSupport.CanvasLook? = nil) {
+        if let last = undoCoalescing, last.key == key,
+           holdingSlider || now - last.time < Self.undoCoalescingInterval {
+            undoCoalescing = (key, now)
+            return
+        }
+        registerUndo(look: look)
+        undoCoalescing = (key, now)
+    }
+
+    var canvasLook: ScreenshotSupport.CanvasLook {
+        ScreenshotSupport.CanvasLook(backdrop: backdropStyle, watermark: watermarkStyle,
+                                     shadows: annotationShadowsEnabled,
+                                     spotlightDim: spotlightDimStrength)
+    }
+
+    /// Makes a change to the look an undo step. `revert` turns the look now
+    /// back into the one before the change.
+    private func lookDidChange(_ revert: (inout ScreenshotSupport.CanvasLook) -> Void) {
+        guard !restoringHistory else { return }
+        var previous = canvasLook
+        revert(&previous)
+        guard previous != canvasLook else { return }
+        if let run = ScreenshotSupport.lookUndoRun(from: previous, to: canvasLook) {
+            registerCoalescedUndo(run, now: ProcessInfo.processInfo.systemUptime, look: previous)
+        } else {
+            registerUndo(look: previous)
+        }
+    }
+
+    /// A slider was pressed or let go. Letting go ends its undo step, so
+    /// the next drag is a step of its own.
+    func sliderEditingChanged(_ editing: Bool) {
+        holdingSlider = editing
+        if !editing { undoCoalescing = nil }
     }
 
     /// Both directions share one budget. Drop the most distant step first,
@@ -646,8 +826,9 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             if previous == 0 { bytes += image.bytesPerRow * image.height }
             if next == 0 { bytes -= image.bytesPerRow * image.height }
         }
-        func count(_ state: (image: CGImage, annotations: [ScreenshotSupport.Annotation]), by delta: Int) {
+        func count(_ state: HistoryState, by delta: Int) {
             count(state.image, by: delta)
+            // A look is a few short values and is not charged.
             bytes += delta * state.annotations.count * Self.undoAnnotationBytes
             for annotation in state.annotations {
                 if let image = annotation.imageAsset?.image { count(image, by: delta) }
@@ -667,14 +848,14 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
 
     func undo() {
         guard let last = undoStack.popLast() else { return }
-        redoStack.append((baseImage, annotations))
+        redoStack.append((baseImage, annotations, canvasLook))
         trimHistory(afterUndo: true)
         restore(last)
     }
 
     func redo() {
         guard let next = redoStack.popLast() else { return }
-        undoStack.append((baseImage, annotations))
+        undoStack.append((baseImage, annotations, canvasLook))
         trimHistory(afterUndo: false)
         restore(next)
     }
@@ -685,8 +866,16 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         carriedRuns = carriedRuns.filter { live.contains($0.key) }
     }
 
-    private func restore(_ state: (image: CGImage, annotations: [ScreenshotSupport.Annotation])) {
+    private func restore(_ state: HistoryState) {
+        let lead = selectedID
         cancelCanvasExpansion()
+        undoCoalescing = nil
+        restoringHistory = true
+        if backdropStyle != state.look.backdrop { backdropStyle = state.look.backdrop }
+        if watermarkStyle != state.look.watermark { watermarkStyle = state.look.watermark }
+        if annotationShadowsEnabled != state.look.shadows { annotationShadowsEnabled = state.look.shadows }
+        if spotlightDimStrength != state.look.spotlightDim { spotlightDimStrength = state.look.spotlightDim }
+        restoringHistory = false
         if state.image !== baseImage {
             baseImage = state.image
             pixelated = [:]
@@ -699,8 +888,13 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             recognizeQRCodes()
         }
         annotations = state.annotations
+        if pixelSelection?.bounds.size != imageSize { pixelSelection = nil }
         ensureBlurSamplesForAnnotations()
+        // Picked marks that are still there stay picked, the bar showing
+        // their style as the step left it.
+        let surviving = selectedIDs
         selectedID = nil
+        selectGroup(surviving, primary: lead)
         editingTextID = nil
         newTextID = nil
         cropDraft = nil
@@ -734,101 +928,154 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
 
     // MARK: - Selection styling
 
-    /// Applies color, thickness, text size, or arrow style changes to the
-    /// selected annotation.
-    private func applyStyleToSelection() {
-        guard let selectedID,
-              let index = annotations.firstIndex(where: { $0.id == selectedID })
-        else { return }
-        guard annotations[index].tool != .image else { return }
-        let arrowStyleChanged = annotations[index].tool == .arrow
-            && annotations[index].arrowStyle != arrowStyle
-        let textSizeChanged = annotations[index].tool == .text
-            && annotations[index].textSize != textSize
-        // Marks without a thickness control keep theirs, so picking one never
-        // records an edit nobody made.
-        let usesStroke = ScreenshotSupport.selectionStyle(for: annotations[index]).stroke != nil
-        let strokeChanged = usesStroke && annotations[index].stroke != stroke
-        guard annotations[index].color != color
-                || strokeChanged
-                || arrowStyleChanged
-                || textSizeChanged
-        else { return }
-        if selectedID != newTextID { registerUndo() }
-        annotations[index].color = color
-        if usesStroke { annotations[index].stroke = stroke }
-        if annotations[index].tool == .arrow {
-            if arrowStyleChanged, arrowStyle == .scribbly {
-                annotations[index].scribbleSeed = ScreenshotSupport.randomScribbleSeed()
+    /// The one style a bar control just changed.
+    private enum StyleField {
+        case color, stroke, textSize, textStyle, arrowStyle, blurLevel, blurStyle, blurTextOnly
+    }
+
+    /// Picked marks in drawing order.
+    private var selectedIndexes: [Int] {
+        annotations.indices.filter { selectedIDs.contains(annotations[$0].id) }
+    }
+
+    /// Applies a colour, thickness, text size or style, or arrow style just
+    /// chosen to every picked mark it has meaning for, as one undo step.
+    /// Only that one value changes, so picked marks of other kinds keep the
+    /// rest of their own style.
+    private func applyStyleToSelection(_ field: StyleField) {
+        func changes(_ mark: ScreenshotSupport.Annotation) -> Bool {
+            // Marks without a control for the value keep theirs, so picking
+            // one never records an edit nobody made.
+            let style = ScreenshotSupport.selectionStyle(for: mark)
+            switch field {
+            case .color: return style.color != nil && mark.color != color
+            case .stroke: return style.stroke != nil && mark.stroke != stroke
+            case .textSize: return mark.tool == .text && mark.textSize != textSize
+            case .textStyle: return mark.tool == .text && mark.textStyle != textStyle
+            case .arrowStyle: return mark.tool == .arrow && mark.arrowStyle != arrowStyle
+            case .blurLevel, .blurStyle, .blurTextOnly: return false
             }
-            annotations[index].arrowStyle = arrowStyle
         }
-        if annotations[index].tool == .text {
-            annotations[index].textSize = textSize
-            annotations[index].rect = ScreenshotRenderer.textBounds(
-                annotations[index].text,
-                at: annotations[index].rect.origin,
-                textSize: textSize,
-                scale: scale)
+        let changing = selectedIndexes.filter { annotations[$0].tool != .image && changes(annotations[$0]) }
+        guard !changing.isEmpty else { return }
+        // A caption still being typed for the first time has no step yet.
+        if !(selectedIDs.count == 1 && selectedID == newTextID) { registerUndo() }
+        for index in changing {
+            switch field {
+            case .color: annotations[index].color = color
+            case .stroke: annotations[index].stroke = stroke
+            case .arrowStyle:
+                if arrowStyle == .scribbly {
+                    annotations[index].scribbleSeed = ScreenshotSupport.randomScribbleSeed()
+                }
+                annotations[index].arrowStyle = arrowStyle
+            case .textSize, .textStyle:
+                if field == .textSize {
+                    annotations[index].textSize = textSize
+                } else {
+                    annotations[index].textStyle = textStyle
+                }
+                annotations[index].rect = ScreenshotRenderer.textBounds(
+                    annotations[index].text,
+                    at: annotations[index].rect.origin,
+                    textSize: annotations[index].textSize,
+                    scale: scale,
+                    style: annotations[index].textStyle)
+            case .blurLevel, .blurStyle, .blurTextOnly:
+                break
+            }
         }
     }
 
-    private func applyBlurToSelection() {
-        guard let selectedID,
-              let index = annotations.firstIndex(where: { $0.id == selectedID }),
-              annotations[index].tool == .pixelate
-        else { return }
-        let mark = annotations[index]
-        guard mark.blurLevel != blurLevel
-                || mark.blurStyle != blurStyle
-                || mark.blurTextOnly != blurTextOnly
-        else { return }
-        // The sample must exist before the mark points at it, or the redraw
-        // would show the area uncovered. Without one the area keeps its look.
-        guard ensureBlurSample(blurStyle, level: blurLevel) else {
-            self.selectedID = nil
-            syncControls(to: mark)
-            self.selectedID = selectedID
+    private func applyBlurToSelection(_ field: StyleField) {
+        var changing: [(index: Int, style: ScreenshotSupport.BlurStyleID, level: Int)] = []
+        for index in selectedIndexes where annotations[index].tool == .pixelate {
+            let mark = annotations[index]
+            let style = field == .blurStyle ? blurStyle : mark.blurStyle
+            let level = field == .blurLevel ? blurLevel : mark.blurLevel
+            let textOnly = field == .blurTextOnly ? blurTextOnly : mark.blurTextOnly
+            guard style != mark.blurStyle || level != mark.blurLevel || textOnly != mark.blurTextOnly
+            else { continue }
+            changing.append((index, style, level))
+        }
+        guard !changing.isEmpty else { return }
+        // The sample must exist before a mark points at it, or the redraw
+        // would show the area uncovered. Without one the areas keep their look.
+        guard changing.allSatisfy({ ensureBlurSample($0.style, level: $0.level) }) else {
+            if let primary = selectedID.flatMap({ id in annotations.first { $0.id == id } }) {
+                syncControls(to: primary)
+            }
             return
         }
         registerUndo()
-        annotations[index].blurLevel = blurLevel
-        annotations[index].blurStyle = blurStyle
-        annotations[index].blurTextOnly = blurTextOnly
+        for change in changing {
+            annotations[change.index].blurLevel = change.level
+            annotations[change.index].blurStyle = change.style
+            if field == .blurTextOnly { annotations[change.index].blurTextOnly = blurTextOnly }
+        }
         ensureBlurSamplesForAnnotations()
     }
 
     private func applyStickerToSelection() {
-        guard let selectedID,
-              let index = annotations.firstIndex(where: { $0.id == selectedID }),
-              annotations[index].tool == .sticker,
-              annotations[index].text != sticker.rawValue
-        else { return }
+        let changing = selectedIndexes.filter {
+            annotations[$0].tool == .sticker && annotations[$0].text != sticker.rawValue
+        }
+        guard !changing.isEmpty else { return }
         registerUndo()
-        annotations[index].text = sticker.rawValue
+        for index in changing { annotations[index].text = sticker.rawValue }
     }
 
-    /// Copies only the controls that have meaning for the picked annotation.
-    /// Unused values remain available as defaults for the next new mark.
+    /// Shows the controls that have meaning for the picked annotation. It
+    /// only shows them: what each tool draws next stays as it was.
     private func syncControls(to annotation: ScreenshotSupport.Annotation) {
-        let style = ScreenshotSupport.selectionStyle(for: annotation)
+        showStyle(ScreenshotSupport.selectionStyle(for: annotation),
+                  sticker: annotation.tool == .sticker
+                    ? ScreenshotSupport.StickerID.sanitized(annotation.text) : nil)
+    }
+
+    /// The bar shows what the active tool draws next.
+    private func showToolStyle() {
+        showStyle(toolStyles.barStyle(for: tool), sticker: toolStyles.sticker)
+    }
+
+    /// Puts values in the bar without choosing them, so no mark changes and
+    /// no tool's default moves.
+    private func showStyle(_ style: ScreenshotSupport.SelectionStyle,
+                           sticker: ScreenshotSupport.StickerID?) {
+        showingStyle = true
+        defer { showingStyle = false }
         if let color = style.color { self.color = color }
         if let stroke = style.stroke { self.stroke = stroke }
         if let textSize = style.textSize { self.textSize = textSize }
+        if let textStyle = style.textStyle { self.textStyle = textStyle }
         if let blurLevel = style.blurLevel { self.blurLevel = blurLevel }
         if let blurStyle = style.blurStyle { self.blurStyle = blurStyle }
         if let blurTextOnly = style.blurTextOnly { self.blurTextOnly = blurTextOnly }
         if let arrowStyle = style.arrowStyle { self.arrowStyle = arrowStyle }
-        if annotation.tool == .sticker {
-            sticker = ScreenshotSupport.StickerID.sanitized(annotation.text)
-        }
+        if let sticker { self.sticker = sticker }
+    }
+
+    /// Whose default a style choice becomes: the tools of the picked marks,
+    /// or the active tool with nothing picked.
+    private var styleTargets: Set<ScreenshotSupport.Tool> {
+        let picked = Set(selectedIndexes.map { annotations[$0].tool })
+        return picked.isEmpty ? [tool] : picked
     }
 
     // MARK: - Gestures (image-pixel coordinates)
 
-    func beginDrag(at point: CGPoint) {
+    /// `copying` (Shift held at the press) makes moving a mark drag a copy
+    /// of it, leaving the original in place. Resizing by a handle ignores it.
+    /// With the selection tool Shift adds the new rectangle to the selection
+    /// and `subtracting` (Option held at the press) takes it away.
+    func beginDrag(at point: CGPoint, copying: Bool = false, subtracting: Bool = false,
+                   afterCommittingText: Bool = false) {
+        gestureTool = pointerTool
+        let tool = gestureTool
+        pressCommittedText = afterCommittingText
         dragStart = point
         dragRegistered = false
+        copiesOnMove = copying
         editingSelectedAnnotation = false
         // A spotlight region claims only its handles and edge, so a drag
         // inside the one just drawn lights another region.
@@ -861,21 +1108,23 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             }
         case .arrow, .line:
             let annotation = ScreenshotSupport.Annotation(
-                tool: tool, points: [point, point], color: color, stroke: stroke,
-                arrowStyle: arrowStyle)
+                tool: tool, points: [point, point], color: toolStyles[tool].color,
+                stroke: toolStyles[tool].stroke, arrowStyle: toolStyles.arrowStyle)
             annotations.append(annotation)
             draftID = annotation.id
         case .freehand:
             let annotation = ScreenshotSupport.Annotation(
-                tool: tool, points: [point], color: color, stroke: stroke)
+                tool: tool, points: [point], color: toolStyles[tool].color,
+                stroke: toolStyles[tool].stroke)
             annotations.append(annotation)
             draftID = annotation.id
         case .rect, .ellipse, .highlight, .pixelate, .redact, .spotlight:
-            if tool == .pixelate { ensureBlurSample(blurStyle, level: blurLevel) }
+            if tool == .pixelate { ensureBlurSample(toolStyles.blurStyle, level: toolStyles.blurLevel) }
             let annotation = ScreenshotSupport.Annotation(
                 tool: tool, rect: CGRect(origin: point, size: .zero),
-                color: color, stroke: stroke, blurLevel: blurLevel,
-                blurStyle: blurStyle, blurTextOnly: blurTextOnly)
+                color: toolStyles[tool].color, stroke: toolStyles[tool].stroke,
+                blurLevel: toolStyles.blurLevel, blurStyle: toolStyles.blurStyle,
+                blurTextOnly: toolStyles.blurTextOnly)
             annotations.append(annotation)
             draftID = annotation.id
         case .expandCanvas:
@@ -885,13 +1134,23 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                 rect: CGRect(origin: .zero, size: imageSize),
                 tolerance: ScreenshotCanvasSupport.expansionGripReach / max(currentDisplayZoom, 0.001))
             expansionStartPoint = expansionHandle == nil ? nil : point
+        case .marquee:
+            if let selection = pixelSelection, !copying, !subtracting, selection.contains(point) {
+                pixelDraw = .move
+            } else {
+                pixelDraw = subtracting ? .subtract : copying ? .add : .replace
+                pixelSelectionBase = copying || subtracting ? pixelSelection : nil
+            }
         case .text, .sticker, .counter, .image:
             break
         }
     }
 
     private func beginSelectDrag(at point: CGPoint) {
-        if let selectedID,
+        pressedID = nil
+        marqueeBase = nil
+        // Grips belong to a mark picked alone.
+        if selectedIDs.count <= 1, let selectedID,
            let selected = annotations.first(where: { $0.id == selectedID }) {
             let tolerance = 12 * scale
             if selected.tool.resizesWithHandles,
@@ -915,27 +1174,40 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                 }
             }
         }
-        let hitID = hitTest(point)
-        self.selectedID = nil
-        if let hitID, let hit = annotations.first(where: { $0.id == hitID }) {
-            syncControls(to: hit)
-            self.selectedID = hitID
-            moveOrigin = hit.rect
-            movePoints = hit.points
+        if let hitID = hitTest(point), let hit = annotations.first(where: { $0.id == hitID }) {
+            pressedID = hitID
             clearTextSelection()
+            // A press on a picked mark keeps the group for the move, and a
+            // Shift-press waits to see whether it copies or adds the mark.
+            // Any other press picks the mark alone at once.
+            if !selectedIDs.contains(hitID), !copiesOnMove {
+                self.selectedID = nil
+                syncControls(to: hit)
+                self.selectedID = hitID
+            }
         } else if let word = wordIndex(at: point) {
             // A drag over recognized text selects intersecting words.
+            self.selectedID = nil
             textSelectionAnchor = point
             selectedWordIndexes = [word]
+        } else {
+            // Empty canvas: a drag draws a marquee. Shift keeps what is
+            // picked and adds to it.
+            marqueeBase = copiesOnMove ? selectedIDs : []
         }
     }
 
-    func continueDrag(to point: CGPoint) {
+    /// Shift squares a box, keeps a corner's proportions and puts a line on
+    /// 45° steps; Option grows a box from where the press began.
+    func continueDrag(to point: CGPoint,
+                      modifiers: ScreenshotSupport.DragModifiers = ScreenshotSupport.DragModifiers()) {
+        lastDragPoint = point
+        dragModifiers = modifiers
         if editingSelectedAnnotation {
             continueSelectDrag(to: point)
             return
         }
-        switch tool {
+        switch gestureTool {
         case .select:
             continueSelectDrag(to: point)
         case .crop:
@@ -956,11 +1228,16 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                     within: bounds)
             }
         case .arrow, .line:
-            updateDraft { $0.points = [dragStart, point] }
+            let end = modifiers.shift ? ScreenshotSupport.angleSnappedPoint(point, from: dragStart) : point
+            updateDraft { $0.points = [dragStart, end] }
         case .freehand:
             updateDraft { $0.points.append(point) }
         case .rect, .ellipse, .highlight, .pixelate, .redact, .spotlight:
-            updateDraft { $0.rect = ScreenshotSupport.selectionRect(from: dragStart, to: point) }
+            updateDraft {
+                $0.rect = ScreenshotSupport.selectionRect(from: dragStart, to: point,
+                                                          square: modifiers.shift,
+                                                          fromCenter: modifiers.option)
+            }
         case .expandCanvas:
             if let handle = expansionHandle, let start = expansionStartPoint {
                 let anchor = handle.position(in: CGRect(origin: .zero, size: imageSize))
@@ -968,9 +1245,42 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                 expansionDraft = ScreenshotCanvasSupport.expandedRect(size: imageSize, handle: handle, point: target)
                 expansionRejected = expansionDraft == nil
             }
+        case .marquee:
+            continuePixelSelectionDrag(to: point, modifiers: modifiers)
         case .text, .sticker, .counter, .image:
             break
         }
+    }
+
+    /// A drag inside the selection lifts its pixels into an image layer and
+    /// carries that, as Preview moves a selection's pixels; anywhere else it
+    /// draws a rectangle that replaces the selection, adds to it or takes
+    /// from it. Shift squares the rectangle.
+    private func continuePixelSelectionDrag(to point: CGPoint, modifiers: ScreenshotSupport.DragModifiers) {
+        guard let draw = pixelDraw else { return }
+        if draw == .move {
+            pixelDraw = nil
+            guard liftPixelSelection(cutting: true) else { return }
+            // The lift is this drag's undo step; the move joins it.
+            gestureTool = .select
+            pressedID = selectedID
+            dragRegistered = true
+            moveOrigins = selectedIndexes.map { annotations[$0] }
+            continueSelectDrag(to: point)
+            return
+        }
+        let rect = ScreenshotSupport.selectionRect(from: dragStart, to: point, square: modifiers.shift)
+        pixelSelection = draw == .replace
+            ? ScreenshotPixelSelection(rect: rect, in: imageSize)
+            : ScreenshotPixelSelection.combining(pixelSelectionBase, with: rect,
+                                                 subtracting: draw == .subtract, in: imageSize)
+    }
+
+    /// Shift or Option went down or up mid-drag: the drag reshapes at once,
+    /// without waiting for the pointer to move.
+    func dragModifiersChanged(_ modifiers: ScreenshotSupport.DragModifiers) {
+        guard let lastDragPoint, modifiers != dragModifiers else { return }
+        continueDrag(to: lastDragPoint, modifiers: modifiers)
     }
 
     private func continueSelectDrag(to point: CGPoint) {
@@ -979,38 +1289,128 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                 anchor: anchor, current: point, boxes: textWords.map(\.rect))
             return
         }
-        guard let selectedID,
-              let index = annotations.firstIndex(where: { $0.id == selectedID })
-        else { return }
-        if !dragRegistered {
-            registerUndo()
-            dragRegistered = true
+        if let base = marqueeBase {
+            let marquee = ScreenshotSupport.selectionRect(from: dragStart, to: point)
+            marqueeRect = marquee
+            let touched = marks(touching: marquee)
+            let picked = base.union(touched)
+            selectGroup(picked, primary: annotations.last { touched.contains($0.id) }?.id
+                        ?? selectedID.flatMap { picked.contains($0) ? $0 : nil })
+            return
         }
         if let handle = activeHandle {
+            guard let selectedID,
+                  let index = annotations.firstIndex(where: { $0.id == selectedID }) else { return }
+            if !dragRegistered {
+                registerUndo()
+                dragRegistered = true
+            }
             if annotations[index].points.count >= 2 {
                 var points = movePoints
-                if handle == .topLeft { points[0] = point } else { points[1] = point }
+                let moving = handle == .topLeft ? 0 : 1
+                points[moving] = dragModifiers.shift
+                    ? ScreenshotSupport.angleSnappedPoint(point, from: movePoints[1 - moving])
+                    : point
                 annotations[index].points = points
             } else {
                 annotations[index].rect = annotations[index].tool == .image
                     ? ScreenshotCanvasSupport.resizedImageRect(moveOrigin, handle: handle, point: point)
-                    : ScreenshotSupport.resizedRect(moveOrigin, dragging: handle, to: point)
+                    : ScreenshotSupport.resizedRect(moveOrigin, dragging: handle, to: point,
+                                                    keepingAspect: dragModifiers.shift)
             }
             return
         }
-        let delta = CGPoint(x: point.x - dragStart.x, y: point.y - dragStart.y)
-        if annotations[index].tool == .image {
-            // Whole pixels, so the moved layer still exports pixel for pixel.
-            annotations[index].rect = CGRect(origin: CGPoint(x: (moveOrigin.minX + delta.x).rounded(),
-                                                             y: (moveOrigin.minY + delta.y).rounded()),
-                                             size: moveOrigin.size)
-        } else if annotations[index].points.isEmpty {
-            annotations[index].rect = moveOrigin.offsetBy(dx: delta.x, dy: delta.y)
-        } else {
-            annotations[index].points = movePoints.map {
-                CGPoint(x: $0.x + delta.x, y: $0.y + delta.y)
+        guard let pressedID, annotations.contains(where: { $0.id == pressedID }) else { return }
+        if !dragRegistered {
+            registerUndo()
+            dragRegistered = true
+            if !selectedIDs.contains(pressedID), let pressed = annotations.first(where: { $0.id == pressedID }) {
+                // A Shift-drag on an unpicked mark copies just that mark.
+                self.selectedID = nil
+                syncControls(to: pressed)
+                self.selectedID = pressedID
             }
+            if copiesOnMove { copySelectionInPlace() }
+            moveOrigins = selectedIndexes.map { annotations[$0] }
         }
+        var delta = CGPoint(x: point.x - dragStart.x, y: point.y - dragStart.y)
+        if dragModifiers.shift { delta = ScreenshotSupport.axisConstrainedDelta(delta) }
+        for origin in moveOrigins {
+            guard let index = annotations.firstIndex(where: { $0.id == origin.id }) else { continue }
+            // An image layer keeps whole pixels, so it still exports pixel for pixel.
+            annotations[index] = origin.offsetBy(dx: delta.x, dy: delta.y)
+        }
+    }
+
+    /// Puts a copy of every picked mark just above it and picks the copies,
+    /// so the copies are what move and the originals stay exactly put.
+    private func copySelectionInPlace() {
+        var copies: [UUID: UUID] = [:]
+        for source in selectedIndexes.map({ annotations[$0] }) {
+            guard let index = annotations.firstIndex(where: { $0.id == source.id }) else { continue }
+            let copy = source.copy()
+            annotations.insert(copy, at: index + 1)
+            copies[source.id] = copy.id
+        }
+        if annotations.contains(where: { $0.tool == .counter && copies.values.contains($0.id) }) {
+            annotations = ScreenshotSupport.renumberingCounters(annotations)
+        }
+        selectGroup(Set(copies.values), primary: selectedID.flatMap { copies[$0] })
+    }
+
+    /// Picks several marks at once. `primary` is the one the bar shows; a
+    /// missing one falls to the topmost picked mark.
+    private func selectGroup(_ ids: Set<UUID>, primary: UUID?) {
+        let present = ids.filter { id in annotations.contains { $0.id == id } }
+        let lead = primary.flatMap { present.contains($0) ? $0 : nil }
+            ?? annotations.last { present.contains($0.id) }?.id
+        if lead != selectedID {
+            selectedID = nil
+            if let lead, let mark = annotations.first(where: { $0.id == lead }) { syncControls(to: mark) }
+            selectedID = lead
+        }
+        if selectedIDs != present { selectedIDs = present }
+    }
+
+    /// Adds a mark to the picked ones, or drops it when it is picked.
+    private func toggleSelection(_ id: UUID) {
+        var picked = selectedIDs
+        if picked.remove(id) == nil {
+            picked.insert(id)
+            selectGroup(picked, primary: id)
+        } else {
+            selectGroup(picked, primary: selectedID == id ? nil : selectedID)
+        }
+    }
+
+    /// Every mark on the capture, as ⌘A picks them.
+    func selectAll() {
+        guard !annotations.isEmpty else { return }
+        clearTextSelection()
+        editingTextID = nil
+        selectGroup(Set(annotations.map(\.id)), primary: selectedID)
+    }
+
+    /// The marks a marquee touches: a line or stroke where it crosses the
+    /// box, anything else where its box overlaps.
+    func marks(touching marquee: CGRect) -> Set<UUID> {
+        Set(annotations.filter { mark in
+            switch mark.tool {
+            case .arrow, .line, .freehand:
+                guard let first = mark.points.first else { return false }
+                if mark.points.count == 1 { return marquee.contains(first) }
+                return zip(mark.points, mark.points.dropFirst()).contains {
+                    ScreenshotSupport.segment($0, $1, intersects: marquee)
+                }
+            case .counter:
+                let radius = ScreenshotSupport.counterDiameter(for: mark.renderReferenceSize ?? imageSize,
+                                                               scale: 1) / 2
+                return CGRect(x: mark.rect.midX - radius, y: mark.rect.midY - radius,
+                              width: radius * 2, height: radius * 2).intersects(marquee)
+            default:
+                return mark.rect.standardized.intersects(marquee)
+            }
+        }.map(\.id))
     }
 
     /// `isTap` is decided by the view in screen points, so a click stays a
@@ -1025,27 +1425,38 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             cropSelectionOrigin = nil
             cropLoupePoint = nil
             dragRegistered = false
+            copiesOnMove = false
+            pressedID = nil
+            moveOrigins = []
+            marqueeBase = nil
+            marqueeRect = nil
             editingSelectedAnnotation = false
+            lastDragPoint = nil
+            dragModifiers = ScreenshotSupport.DragModifiers()
+            pressCommittedText = false
+            pixelDraw = nil
+            pixelSelectionBase = nil
         }
         if editingSelectedAnnotation {
             finishSelectDrag(at: point, isTap: isTap)
             return
         }
-        switch tool {
+        switch gestureTool {
         case .text:
             guard isTap else { return }
-            if selectExistingAnnotation(at: point) { return }
+            if selectExistingAnnotation(at: point) || pressCommittedText { return }
             var annotation = ScreenshotSupport.Annotation(
-                tool: .text, color: color, stroke: stroke, textSize: textSize)
-            annotation.rect = ScreenshotRenderer.textBounds("", at: point, textSize: textSize,
-                                                            scale: scale)
+                tool: .text, color: toolStyles[.text].color, stroke: toolStyles[.text].stroke,
+                textSize: toolStyles.textSize, textStyle: toolStyles.textStyle)
+            annotation.rect = ScreenshotRenderer.textBounds("", at: point, textSize: toolStyles.textSize,
+                                                            scale: scale, style: toolStyles.textStyle)
             annotations.append(annotation)
             newTextID = annotation.id
             selectedID = annotation.id
             editingTextID = annotation.id
         case .sticker:
             guard isTap else { return }
-            if selectExistingAnnotation(at: point) { return }
+            if selectExistingAnnotation(at: point) || pressCommittedText { return }
             registerUndo()
             let bounds = CGRect(origin: .zero, size: imageSize)
             let side = ScreenshotSupport.stickerSide(for: imageSize, scale: scale)
@@ -1054,19 +1465,19 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                 rect: ScreenshotSupport.stickerRect(centeredAt: point,
                                                      side: side,
                                                      within: bounds),
-                text: sticker.rawValue,
-                color: color,
-                stroke: stroke)
+                text: toolStyles.sticker.rawValue,
+                color: toolStyles[.sticker].color,
+                stroke: toolStyles[.sticker].stroke)
             annotations.append(annotation)
             selectedID = annotation.id
         case .counter:
             guard isTap else { return }
-            if selectExistingAnnotation(at: point) { return }
+            if selectExistingAnnotation(at: point) || pressCommittedText { return }
             registerUndo()
             let annotation = ScreenshotSupport.Annotation(
                 tool: .counter,
                 rect: CGRect(x: point.x, y: point.y, width: 0, height: 0),
-                color: color, stroke: stroke, number: 1)
+                color: toolStyles[.counter].color, stroke: toolStyles[.counter].stroke, number: 1)
             annotations.append(annotation)
             annotations = ScreenshotSupport.renumberingCounters(annotations)
             selectedID = annotation.id
@@ -1088,6 +1499,11 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             if isTap, let origin = cropSelectionOrigin {
                 cropDraft = origin
             }
+        case .marquee:
+            // A click inside the selection keeps it; any other plain click
+            // clears it. A Shift or Option click leaves it as it was.
+            guard isTap, let draw = pixelDraw, draw != .move else { return }
+            pixelSelection = draw == .replace ? nil : pixelSelectionBase
         }
     }
 
@@ -1105,6 +1521,9 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
     /// tool or a gesture outside it ends that priority and creates normally.
     /// Without the interior, an area mark answers only at its handles and edge.
     func selectedAnnotationOwns(_ point: CGPoint, includingInterior: Bool = true) -> Bool {
+        if selectedIDs.count > 1 {
+            return hitTest(point, includeShapeInteriors: includingInterior).map(selectedIDs.contains) ?? false
+        }
         guard let selectedID,
               let selected = annotations.first(where: { $0.id == selectedID })
         else { return false }
@@ -1127,6 +1546,11 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         textSelectionAnchor = nil
         guard isTap, !dragRegistered else { return }
         let hitID = hitTest(point)
+        if copiesOnMove {
+            // A Shift-click adds or drops a mark and leaves the rest picked.
+            if let hitID { toggleSelection(hitID) }
+            return
+        }
         self.selectedID = nil
         if let hitID, let hit = annotations.first(where: { $0.id == hitID }) {
             syncControls(to: hit)
@@ -1141,9 +1565,11 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
     }
 
     /// A click on an existing mark always means "edit this", even while a
-    /// creation tool is active. Real drags still create with the active tool.
-    /// Sticker selection updates the style picker without mutating the mark;
-    /// text enters its inline editor immediately.
+    /// creation tool is active, and that tool stays active: the mark is
+    /// picked and editable, and the next drag elsewhere draws again. Real
+    /// drags still create with the active tool. Sticker selection updates
+    /// the style picker without mutating the mark; text enters its inline
+    /// editor immediately.
     @discardableResult
     private func selectExistingAnnotation(at point: CGPoint) -> Bool {
         guard let hitID = hitTest(point, includeShapeInteriors: false),
@@ -1157,7 +1583,6 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         selectedID = hitID
         editingTextID = hit.tool == .text ? hitID : nil
         clearTextSelection()
-        tool = .select
         return true
     }
 
@@ -1218,7 +1643,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                     .contains(point) {
                     return annotation.id
                 }
-            case .select, .crop, .expandCanvas:
+            case .select, .crop, .expandCanvas, .marquee:
                 continue
             }
         }
@@ -1246,26 +1671,141 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
     // MARK: - Edits
 
     func deleteSelected() {
-        guard let selectedID else { return }
-        guard annotations.contains(where: { $0.id == selectedID }) else { return }
+        let picked = selectedIDs
+        guard annotations.contains(where: { picked.contains($0.id) }) else { return }
         registerUndo()
-        annotations.removeAll { $0.id == selectedID }
+        annotations.removeAll { picked.contains($0.id) }
         annotations = ScreenshotSupport.renumberingCounters(annotations)
         self.selectedID = nil
         editingTextID = nil
-        if newTextID == selectedID { newTextID = nil }
+        if let newTextID, picked.contains(newTextID) { self.newTextID = nil }
+    }
+
+    /// Moves the selection by a step in points, as the arrow keys do. Held
+    /// or repeated presses share one undo step until they pause. False when
+    /// nothing is selected, so the key can do its usual job.
+    @discardableResult
+    func nudgeSelected(by step: CGVector,
+                       now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        let indexes = selectedIndexes
+        guard !indexes.isEmpty else { return false }
+        registerCoalescedUndo("nudge " + indexes.map { annotations[$0].id.uuidString }.joined(separator: ","),
+                              now: now)
+        for index in indexes {
+            annotations[index] = annotations[index].offsetBy(dx: step.dx * scale, dy: step.dy * scale)
+        }
+        flashPositionReadout()
+        return true
+    }
+
+    /// Shows the position readout and hides it once nudging pauses.
+    private func flashPositionReadout() {
+        showsPositionReadout = true
+        positionReadoutHide?.cancel()
+        let hide = DispatchWorkItem { [weak self] in self?.showsPositionReadout = false }
+        positionReadoutHide = hide
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: hide)
     }
 
     /// Moves the selected annotation one step through the drawing order, so a
     /// box drawn last can sit behind text written first. Counters are numbered
     /// by their place in the array, so moving one past another renumbers both,
-    /// the same way deleting one already does.
+    /// the same way deleting one already does. A group keeps its order.
     func moveSelected(_ move: ScreenshotSupport.LayerMove) {
-        guard let selectedID else { return }
+        guard let selectedID, selectedIDs.count == 1 else { return }
         let reordered = ScreenshotSupport.reordering(annotations, moving: selectedID, move)
         guard reordered.map(\.id) != annotations.map(\.id) else { return }
         registerUndo()
         annotations = ScreenshotSupport.renumberingCounters(reordered)
+    }
+
+    /// Marks copied from the right-click menu, shared by every editor. They
+    /// paste only while the system clipboard is unchanged since the copy,
+    /// so copying something newer elsewhere wins on the next paste.
+    private static var copiedMarks: (annotations: [ScreenshotSupport.Annotation], changeCount: Int)?
+
+    /// How far a duplicate or a repeated paste lands from its source.
+    private var duplicateOffset: CGFloat { 16 * scale }
+
+    var hasCopiedMark: Bool {
+        guard let copied = Self.copiedMarks, !copied.annotations.isEmpty else { return false }
+        return copied.changeCount == NSPasteboard.general.changeCount
+    }
+
+    func copySelectedMark() {
+        let picked = selectedIndexes.map { annotations[$0] }
+        guard !picked.isEmpty else { return }
+        Self.copiedMarks = (picked, NSPasteboard.general.changeCount)
+        Self.copiedPixels = nil
+    }
+
+    /// Pastes the copied marks centred on `point`, or beside where they
+    /// were copied from. Each paste makes new marks; the copy stays for the
+    /// next.
+    @discardableResult
+    func pasteCopiedMark(at point: CGPoint? = nil) -> Bool {
+        guard hasCopiedMark, let sources = Self.copiedMarks?.annotations else { return false }
+        let bounds = CGRect(origin: .zero, size: imageSize)
+        let centers = sources.map(\.center)
+        let center = CGPoint(x: (centers.map(\.x).min()! + centers.map(\.x).max()!) / 2,
+                             y: (centers.map(\.y).min()! + centers.map(\.y).max()!) / 2)
+        var target = point ?? CGPoint(x: center.x + duplicateOffset, y: center.y + duplicateOffset)
+        // Another editor's canvas can be smaller; the marks land on this one.
+        target.x = min(max(target.x, bounds.minX), bounds.maxX)
+        target.y = min(max(target.y, bounds.minY), bounds.maxY)
+        let pasted = sources.map { $0.copy().offsetBy(dx: target.x - center.x, dy: target.y - center.y) }
+        if point == nil {
+            // Pasting again cascades instead of stacking on the last paste.
+            Self.copiedMarks?.annotations = pasted
+        }
+        insertMarks(pasted.map { ($0, nil) })
+        return true
+    }
+
+    func duplicateSelected() {
+        let picked = selectedIndexes.map { annotations[$0] }
+        guard !picked.isEmpty else { return }
+        insertMarks(picked.map { ($0.copy().offsetBy(dx: duplicateOffset, dy: duplicateOffset), $0.id) },
+                    primary: selectedID.flatMap { id in picked.firstIndex { $0.id == id } })
+    }
+
+    /// Adds marks as one undo step and picks them: each directly above the
+    /// mark it was made from, or on top of everything. `primary` is the
+    /// index of the one the bar shows; without it, the last.
+    private func insertMarks(_ marks: [(mark: ScreenshotSupport.Annotation, above: UUID?)],
+                             primary: Int? = nil) {
+        guard !marks.isEmpty else { return }
+        registerUndo()
+        clearTextSelection()
+        editingTextID = nil
+        for (mark, source) in marks {
+            if let source, let index = annotations.firstIndex(where: { $0.id == source }) {
+                annotations.insert(mark, at: index + 1)
+            } else {
+                annotations.append(mark)
+            }
+        }
+        if marks.contains(where: { $0.mark.tool == .counter }) {
+            annotations = ScreenshotSupport.renumberingCounters(annotations)
+        }
+        let lead = marks[primary ?? marks.count - 1].mark.id
+        selectedID = nil
+        selectGroup(Set(marks.map(\.mark.id)), primary: lead)
+    }
+
+    /// Selection for a right-click: the picked marks keep it where they own
+    /// the point, otherwise the mark under the point, or none.
+    func selectForContextMenu(at point: CGPoint) {
+        if selectedAnnotationOwns(point) { return }
+        clearTextSelection()
+        guard let hitID = hitTest(point),
+              let hit = annotations.first(where: { $0.id == hitID }) else {
+            selectedID = nil
+            return
+        }
+        selectedID = nil
+        syncControls(to: hit)
+        selectedID = hitID
     }
 
     private var trimmedEditingText: String {
@@ -1306,7 +1846,8 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             trimmed,
             at: annotations[index].rect.origin,
             textSize: annotations[index].textSize,
-            scale: scale)
+            scale: scale,
+            style: annotations[index].textStyle)
         newTextID = nil
     }
 
@@ -1326,7 +1867,13 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             return
         }
         // The crop keeps its own pixels, so the frame it came from can go.
-        let cropped = ScreenshotSupport.independentImage(crop) ?? crop
+        replaceWithCrop(ScreenshotSupport.independentImage(crop) ?? crop, from: cropRect)
+        tool = .select
+    }
+
+    /// Makes `cropped`, the part of the capture at `cropRect`, the capture,
+    /// with every mark and recognized word moved along with it. One undo step.
+    private func replaceWithCrop(_ cropped: CGImage, from cropRect: CGRect) {
         registerUndo()
         let previousImage = baseImage
         baseImage = cropped
@@ -1360,9 +1907,166 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         ensureBlurSamplesForAnnotations()
         cropDraft = nil
         selectedID = nil
-        tool = .select
+        pixelSelection = nil
         recognizeText()
         recognizeQRCodes()
+    }
+
+    // MARK: - Pixel selection
+
+    /// Pixels copied from a selection in any editor, kept while the system
+    /// clipboard still holds them, so a paste lands where they came from.
+    private final class CopiedPixels {
+        let image: CGImage
+        var rect: CGRect
+        /// The capture they came from, while it is still the one shown.
+        weak var source: CGImage?
+        let changeCount: Int
+        init(image: CGImage, rect: CGRect, source: CGImage, changeCount: Int) {
+            self.image = image
+            self.rect = rect
+            self.source = source
+            self.changeCount = changeCount
+        }
+    }
+    private static var copiedPixels: CopiedPixels?
+
+    func clearPixelSelection() {
+        pixelSelection = nil
+    }
+
+    /// The whole capture, as ⌘A selects it with the selection tool.
+    func selectAllPixels() {
+        selectedID = nil
+        pixelSelection = ScreenshotPixelSelection.all(in: imageSize)
+    }
+
+    /// Every pixel the selection leaves out; with none, the whole capture.
+    func invertPixelSelection() {
+        selectedID = nil
+        pixelSelection = pixelSelection.map { $0.inverting() } ?? ScreenshotPixelSelection.all(in: imageSize)
+    }
+
+    /// What the canvas shows, marks included, at the capture's size.
+    private func visibleComposite() -> CGImage? {
+        ensureBlurSamplesForAnnotations()
+        return ScreenshotRenderer.renderComposite(baseImage: baseImage, annotations: annotations,
+                                                  blurSources: blurSources, scale: scale,
+                                                  annotationShadowsEnabled: annotationShadowsEnabled,
+                                                  spotlightDimStrength: spotlightDimStrength)
+    }
+
+    /// The selected pixels as the canvas shows them, cut to the selection's
+    /// box and transparent outside it, with where that box sits.
+    func selectedPixels() -> (image: CGImage, rect: CGRect)? {
+        guard let selection = pixelSelection,
+              let image = visibleComposite().flatMap(selection.copy(of:)) else { return nil }
+        return (image, selection.boundingBox)
+    }
+
+    /// Notes pixels just written to the clipboard, so ⌘V puts them back in
+    /// place rather than reading the clipboard's picture into the middle.
+    func rememberCopiedPixels(_ image: CGImage, rect: CGRect, changeCount: Int) {
+        Self.copiedPixels = CopiedPixels(image: image, rect: rect, source: baseImage, changeCount: changeCount)
+        Self.copiedMarks = nil
+    }
+
+    var hasCopiedPixels: Bool {
+        Self.copiedPixels?.changeCount == NSPasteboard.general.changeCount
+    }
+
+    /// Makes every selected pixel of the capture transparent, as Delete does
+    /// with a selection, and drops the marks wholly inside it, which the
+    /// canvas showed as part of those pixels. The selection stays. One undo
+    /// step; false when there is nothing to clear.
+    @discardableResult
+    func erasePixelSelection() -> Bool {
+        guard let selection = pixelSelection, let cleared = selection.clearing(baseImage) else { return false }
+        registerUndo()
+        // A spotlight lights its part and dims the rest, so it stays.
+        annotations.removeAll { $0.tool != .spotlight && selection.covers($0.bounds) }
+        annotations = ScreenshotSupport.renumberingCounters(annotations)
+        selectedID = nil
+        editingTextID = nil
+        baseImage = cleared
+        pixelated = [:]
+        softBlurred = [:]
+        ensureBlurSamplesForAnnotations()
+        return true
+    }
+
+    /// Puts the selected pixels, as the canvas shows them, into a new image
+    /// layer exactly where they were, picked and ready to drag; `cutting`
+    /// also clears them from under it, as dragging a selection does. One
+    /// undo step. The selection gives way to the layer.
+    @discardableResult
+    func liftPixelSelection(cutting: Bool) -> Bool {
+        guard let pixels = selectedPixels() else { return false }
+        if cutting {
+            guard erasePixelSelection() else { return false }
+        } else {
+            registerUndo()
+        }
+        let layer = ScreenshotSupport.Annotation(tool: .image, rect: pixels.rect,
+                                                 imageAsset: ScreenshotSupport.ImageAsset(image: pixels.image))
+        annotations.append(layer)
+        pixelSelection = nil
+        clearTextSelection()
+        editingTextID = nil
+        selectedID = layer.id
+        return true
+    }
+
+    /// Pastes pixels copied from a selection as an image layer where they
+    /// were copied from, or a step aside while the originals or an earlier
+    /// paste still sit exactly there, picked and ready to drag. False when
+    /// the clipboard has moved on since the copy.
+    @discardableResult
+    func pasteCopiedPixels() -> Bool {
+        guard hasCopiedPixels, let copied = Self.copiedPixels else { return false }
+        let bounds = CGRect(origin: .zero, size: imageSize)
+        var rect = copied.rect
+        if !rect.intersects(bounds) {
+            // Another editor's capture can be smaller; the layer lands on this one.
+            rect = ScreenshotCanvasSupport.fittedImageRect(copied.image, canvas: imageSize)
+        }
+        func occupied(_ candidate: CGRect) -> Bool {
+            (copied.source === baseImage && candidate == copied.rect)
+                || annotations.contains { $0.tool == .image && $0.rect == candidate }
+        }
+        var steps = 0
+        while occupied(rect), steps < 64 {
+            rect = rect.offsetBy(dx: duplicateOffset, dy: duplicateOffset)
+            steps += 1
+        }
+        let layer = ScreenshotSupport.Annotation(tool: .image, rect: rect,
+                                                 imageAsset: ScreenshotSupport.ImageAsset(image: copied.image))
+        registerUndo()
+        clearTextSelection()
+        editingTextID = nil
+        pixelSelection = nil
+        if tool != .marquee { tool = .select }
+        annotations.append(layer)
+        selectedID = layer.id
+        return true
+    }
+
+    /// Crops the capture to the selection's box, as ⌘K does in Preview; a
+    /// selection that does not fill its box leaves the rest transparent.
+    /// One undo step. False when the crop would change nothing.
+    @discardableResult
+    func cropToPixelSelection() -> Bool {
+        guard let selection = pixelSelection else { return false }
+        let box = selection.boundingBox
+        let whole = box == CGRect(origin: .zero, size: imageSize)
+        if selection.isRectangle {
+            guard !whole, let crop = baseImage.cropping(to: box) else { return false }
+            replaceWithCrop(ScreenshotSupport.independentImage(crop) ?? crop, from: box)
+        } else {
+            guard let shaped = selection.copy(of: baseImage) else { return false }
+            replaceWithCrop(shaped, from: box)
+        }
+        return true
     }
 
     // MARK: - Output
@@ -1426,6 +2130,8 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
     private var keyMonitor: Any?
     private var scrollMonitor: Any?
     private var pointerMonitor: Any?
+    private var contextMenuMonitor: Any?
+    private var modifierMonitor: Any?
 
     var protectedWindowIDs: Set<CGWindowID> {
         guard let window, window.isVisible, window.windowNumber > 0 else { return [] }
@@ -1544,6 +2250,25 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
             }
             return event
         }
+        // A right-click or Control-click on the canvas opens the mark menu.
+        contextMenuMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.rightMouseDown, .leftMouseDown]) { [weak self] event in
+            guard let self, let window = self.window, event.windowNumber == window.windowNumber,
+                  event.type == .rightMouseDown
+                    || event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .control,
+                  self.showMarkMenu(for: event, in: window)
+            else { return event }
+            return nil
+        }
+        // Shift and Option reshape a drag the moment they change.
+        modifierMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            guard let self, let window = self.window, window.isKeyWindow else { return event }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            self.model.dragModifiersChanged(ScreenshotSupport.DragModifiers(
+                shift: flags.contains(.shift), option: flags.contains(.option)))
+            self.model.commandKeyChanged(flags.contains(.command))
+            return event
+        }
         // Control-scroll adjusts canvas zoom.
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             guard let self, let window = self.window,
@@ -1581,6 +2306,111 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Copy, Paste, Duplicate and Delete for the mark under the pointer.
+    /// Returns false, leaving the click alone, off the canvas, while text is
+    /// being typed, or in a tool that does not place marks.
+    private func showMarkMenu(for event: NSEvent, in window: NSWindow) -> Bool {
+        guard let point = model.hoverImagePoint, let view = window.contentView,
+              model.editingTextID == nil, model.tool != .crop, model.tool != .expandCanvas
+        else { return false }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, key: String, enabled: Bool = true, action: @escaping () -> Void) {
+            let item = NSMenuItem(title: title, action: #selector(MarkMenuAction.run), keyEquivalent: key)
+            let target = MarkMenuAction(action)
+            item.target = target
+            item.representedObject = target
+            item.isEnabled = enabled
+            menu.addItem(item)
+        }
+        if model.tool == .marquee, model.pixelSelection?.contains(point) == true {
+            addPixelSelectionItems(to: menu, add)
+            NSMenu.popUpContextMenu(menu, with: event, for: view)
+            return true
+        }
+        model.selectForContextMenu(at: point)
+        let hasMark = !model.selectedIDs.isEmpty
+        add(strings.markCopy, key: "", enabled: hasMark) { [weak self] in
+            self?.model.copySelectedMark()
+        }
+        add(strings.markPaste, key: "v", enabled: model.hasCopiedMark || Self.clipboardMayHoldImage()) {
+            [weak self] in
+            guard let self else { return }
+            if !self.model.pasteCopiedMark(at: point), !self.model.pasteCopiedPixels() {
+                self.pasteImageFromClipboard()
+            }
+        }
+        add(strings.markDuplicate, key: "d", enabled: hasMark) { [weak self] in
+            self?.model.duplicateSelected()
+        }
+        menu.addItem(.separator())
+        add(strings.markDelete, key: "\u{8}", enabled: hasMark) { [weak self] in
+            self?.model.deleteSelected()
+        }
+        if let delete = menu.items.last { delete.keyEquivalentModifierMask = [] }
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
+        return true
+    }
+
+    /// The right-click menu inside a pixel selection: the selection's own
+    /// Edit commands, as Preview offers them.
+    private func addPixelSelectionItems(to menu: NSMenu,
+                                        _ add: (String, String, Bool, @escaping () -> Void) -> Void) {
+        add(strings.markCut, "x", true) { [weak self] in self?.cutPixelSelection() }
+        add(strings.markCopy, "c", true) { [weak self] in self?.copyPixelSelection() }
+        add(strings.markPaste, "v", model.hasCopiedMark || model.hasCopiedPixels || Self.clipboardMayHoldImage()) {
+            [weak self] in self?.paste()
+        }
+        add(strings.markDuplicate, "d", true) { [weak self] in self?.model.liftPixelSelection(cutting: false) }
+        menu.addItem(.separator())
+        add(strings.cropToSelection, "k", true) { [weak self] in self?.model.cropToPixelSelection() }
+        add(strings.invertSelection, "I", true) { [weak self] in self?.model.invertPixelSelection() }
+        menu.addItem(.separator())
+        add(strings.markDelete, "\u{8}", true) { [weak self] in self?.model.erasePixelSelection() }
+        if let delete = menu.items.last { delete.keyEquivalentModifierMask = [] }
+    }
+
+    /// Copies the selected pixels as a picture, transparent outside the
+    /// selection, and keeps the editor open for more.
+    @discardableResult
+    private func copyPixelSelection() -> Bool {
+        guard let pixels = model.selectedPixels(),
+              Self.copyClipboardPayload(ClipboardPayload(
+                png: ScreenshotRenderer.pngData(from: pixels.image, scale: model.scale),
+                tiff: ScreenshotRenderer.tiffData(from: pixels.image, scale: model.scale)))
+        else {
+            NSSound.beep()
+            return false
+        }
+        model.rememberCopiedPixels(pixels.image, rect: pixels.rect,
+                                   changeCount: NSPasteboard.general.changeCount)
+        return true
+    }
+
+    /// Copies the selected pixels, then clears them: one undo step.
+    private func cutPixelSelection() {
+        if copyPixelSelection() { model.erasePixelSelection() }
+    }
+
+    /// Copied marks first, then pixels copied from a selection, then
+    /// whatever picture the clipboard holds.
+    private func paste() {
+        if !model.pasteCopiedMark(), !model.pasteCopiedPixels() { pasteImageFromClipboard() }
+    }
+
+    /// A quick look at the clipboard's types, without reading the image.
+    private static func clipboardMayHoldImage() -> Bool {
+        let types = NSPasteboard.general.types ?? []
+        return types.contains(.fileURL) || types.contains(.png) || types.contains(.tiff)
+            || NSImage.imageTypes.contains { types.contains(NSPasteboard.PasteboardType($0)) }
+    }
+
+    private final class MarkMenuAction: NSObject {
+        private let action: () -> Void
+        init(_ action: @escaping () -> Void) { self.action = action }
+        @objc func run() { action() }
+    }
+
     private func handleKey(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let key = Int(event.keyCode)
@@ -1589,14 +2419,22 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
             return true
         }
 
+        // The arrows nudge a selected mark before anything reads them as a
+        // tool key; with nothing selected they keep their usual job.
+        if flags.isDisjoint(with: [.command, .control, .option]),
+           let step = ScreenshotSupport.nudgeStep(keyCode: key, shift: flags.contains(.shift)) {
+            return model.nudgeSelected(by: step)
+        }
+
         let orderRaw = UserDefaults.standard.string(forKey: DefaultsKey.screenshotToolOrder)
         let bindingsRaw = UserDefaults.standard.string(forKey: DefaultsKey.screenshotToolShortcuts)
         let enabled = UserDefaults.standard.bool(forKey: DefaultsKey.screenshotToolShortcutsEnabled)
+        let hiddenRaw = UserDefaults.standard.string(forKey: DefaultsKey.screenshotHiddenTools)
         let number = event.characters?.first.flatMap { Int(String($0)) }
         if let tool = ScreenshotSupport.Tool.shortcutTool(
             keyCode: Int64(key), modifiers: GlobalShortcutModifiers(eventFlags: flags),
             number: number, orderRaw: orderRaw, bindingsRaw: bindingsRaw, enabled: enabled,
-            capsLockOn: flags.contains(.capsLock)) {
+            capsLockOn: flags.contains(.capsLock), hiddenRaw: hiddenRaw) {
             model.tool = tool
             return true
         }
@@ -1604,9 +2442,12 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
         if flags.contains(.command) {
             switch key {
             case kVK_ANSI_C:
-                // Text selected on the canvas copies as text and keeps the
-                // editor open; otherwise the capture leaves as an image.
-                if !model.selectedWordIndexes.isEmpty {
+                // A pixel selection copies its pixels and text selected on
+                // the canvas copies as text, both keeping the editor open;
+                // otherwise the capture leaves as an image.
+                if model.pixelSelection != nil {
+                    copyPixelSelection()
+                } else if !model.selectedWordIndexes.isEmpty {
                     copySelectedText()
                 } else if !ScreenshotSupport.editorIgnoresPostedCopy(
                     sourceProcessID: event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) ?? 0,
@@ -1616,7 +2457,38 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
                     copyToClipboard()
                 }
                 return true
-            case kVK_ANSI_V: pasteImageFromClipboard(); return true
+            case kVK_ANSI_X:
+                guard flags.isDisjoint(with: [.shift, .option, .control]) else { return false }
+                if model.pixelSelection != nil {
+                    cutPixelSelection()
+                } else if !model.selectedIDs.isEmpty {
+                    model.copySelectedMark()
+                    model.deleteSelected()
+                } else {
+                    return false
+                }
+                return true
+            case kVK_ANSI_V:
+                paste()
+                return true
+            case kVK_ANSI_D:
+                if !model.liftPixelSelection(cutting: false) { model.duplicateSelected() }
+                return true
+            case kVK_ANSI_A:
+                // With the selection tool ⌘A selects every pixel; elsewhere
+                // it picks every mark.
+                if model.tool == .marquee { model.selectAllPixels() } else { model.selectAll() }
+                return true
+            case kVK_ANSI_K:
+                guard flags.isDisjoint(with: [.shift, .option, .control]), model.pixelSelection != nil
+                else { return false }
+                if !model.cropToPixelSelection() { NSSound.beep() }
+                return true
+            case kVK_ANSI_I:
+                guard flags.contains(.shift), flags.isDisjoint(with: [.option, .control]),
+                      model.tool == .marquee else { return false }
+                model.invertPixelSelection()
+                return true
             case kVK_ANSI_S:
                 if flags.contains(.shift) { saveAs() } else { save() }
                 return true
@@ -1639,7 +2511,7 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
 
         switch key {
         case kVK_Delete, kVK_ForwardDelete:
-            model.deleteSelected()
+            if !model.erasePixelSelection() { model.deleteSelected() }
             return true
         case kVK_Return, kVK_ANSI_KeypadEnter:
             if model.tool == .crop, model.cropDraft != nil {
@@ -1653,6 +2525,8 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
                 model.leaveCanvasExpansion()
             } else if model.tool == .crop, model.cropDraft != nil {
                 model.tool = .select
+            } else if model.pixelSelection != nil {
+                model.clearPixelSelection()
             } else if !model.selectedWordIndexes.isEmpty {
                 model.clearTextSelection()
             } else if model.selectedID != nil {
@@ -1923,6 +2797,11 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
+    /// A Command-Tab away never delivers the key's release here.
+    func windowDidResignKey(_ notification: Notification) {
+        model.commandKeyChanged(false)
+    }
+
     func windowWillClose(_ notification: Notification) {
         if let pointerMonitor {
             NSEvent.removeMonitor(pointerMonitor)
@@ -1931,6 +2810,14 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
         if let scrollMonitor {
             NSEvent.removeMonitor(scrollMonitor)
             self.scrollMonitor = nil
+        }
+        if let contextMenuMonitor {
+            NSEvent.removeMonitor(contextMenuMonitor)
+            self.contextMenuMonitor = nil
+        }
+        if let modifierMonitor {
+            NSEvent.removeMonitor(modifierMonitor)
+            self.modifierMonitor = nil
         }
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)

@@ -1802,12 +1802,12 @@ enum ScreenshotFeatureTests {
         suite.expect(smallestRails[0] == smallestRails[1],
                "a tool that wraps the footer never reflows the tool rail")
         let smallestRail = RailLayout(toolCount: railTools, height: smallestRails[0])
-        suite.expect(smallestRail.visibleTools == railTools && smallestRail.rowHeight < 29
+        suite.expect(smallestRail.visibleTools == railTools && smallestRail.rowHeight < 28
                 && railFits(smallestRail, toolCount: railTools, height: smallestRails[0]),
                "the smallest editor shows every tool and the gear in compact rows")
         let defaultRail = RailLayout(toolCount: railTools, height: ScreenshotSupport.toolRailHeight(
             column: editorMinimum.height - 70 - 40, footer: 40))
-        suite.expect(defaultRail.visibleTools == railTools && defaultRail.rowHeight == 29,
+        suite.expect(defaultRail.visibleTools == railTools && defaultRail.rowHeight == 28,
                "a comfortable editor keeps regular tool rows")
         let crampedRail = RailLayout(toolCount: railTools, height: 300)
         suite.expect(crampedRail.visibleTools < railTools && crampedRail.visibleTools > 0,
@@ -2926,16 +2926,17 @@ enum ScreenshotFeatureTests {
                 && screenshotEditorSource.contains("self.textRuns = merged.runs")
                 && screenshotEditorSource.contains("reads.append(nil)"),
                "the editor publishes the merged words and runs, and marks a band recognition failed on")
-        suite.expect(screenshotEditorSource.contains("annotations[index].blurStyle = blurStyle")
-                && screenshotEditorSource.contains("annotations[index].blurTextOnly = blurTextOnly")
-                && screenshotEditorSource.contains("blurStyle: blurStyle, blurTextOnly: blurTextOnly"),
+        suite.expect(screenshotEditorSource.contains("annotations[change.index].blurStyle = change.style")
+                && screenshotEditorSource.contains("annotations[change.index].blurTextOnly = blurTextOnly")
+                && screenshotEditorSource.contains("blurLevel: toolStyles.blurLevel, blurStyle: toolStyles.blurStyle,")
+                && screenshotEditorSource.contains("blurTextOnly: toolStyles.blurTextOnly)"),
                "new and picked blur areas take the chosen style and text only choice")
         suite.expect(screenshotEditorSource.contains("textRuns = nil"),
                "undoing a crop forgets runs that belong to the other picture")
         let bigText = ScreenshotSupport.Annotation(tool: .text, stroke: .small, textSize: 48)
         suite.expect(ScreenshotSupport.selectionStyle(for: bigText)
                 == ScreenshotSupport.SelectionStyle(color: .red, stroke: nil,
-                                                    arrowStyle: nil, textSize: 48)
+                                                    arrowStyle: nil, textSize: 48, textStyle: .plain)
                 && ScreenshotSupport.selectionStyle(for: thinArrow).textSize == nil,
                "text exposes its own point size, not the shape thickness")
         suite.expect(ScreenshotRenderer.fontSize(for: 48, scale: 2) == 96
@@ -2953,15 +2954,15 @@ enum ScreenshotFeatureTests {
                 && ScreenshotSupport.steppedTextSize(from: 96, up: true) == nil
                 && ScreenshotSupport.steppedTextSize(from: 10, up: false) == nil,
                "the size buttons step through the presets and stop at the ends")
-        suite.expect(screenshotEditorSource.contains("let strokeChanged = usesStroke && annotations[index].stroke != stroke")
-                && screenshotEditorSource.contains("if usesStroke { annotations[index].stroke = stroke }"),
+        suite.expect(screenshotEditorSource.contains("case .stroke: return style.stroke != nil && mark.stroke != stroke"),
                "picking text or a highlight never records a thickness edit it has no control for")
         let screenshotEditorViewSource = (try? String(
             contentsOfFile: "Sources/Vorssaint/UI/Screenshot/ScreenshotEditorView.swift",
             encoding: .utf8)) ?? ""
         suite.expect(screenshotEditorViewSource.contains("isHovered || isActive ? 0.9 : 0.55"),
                "tool shortcut labels stay visible on idle rail buttons")
-        suite.expect(screenshotEditorViewSource.contains("Slider(value: spotlightDimValue, in: 0...1)\n"),
+        suite.expect(screenshotEditorViewSource.contains(
+            "Slider(value: spotlightDimValue, in: 0...1, onEditingChanged: model.sliderEditingChanged)\n"),
                "the spotlight dim slider stays continuous, so it draws no tick marks")
         suite.expect(screenshotEditorSource.contains("syncControls(to: hit)"),
                "the editor synchronizes controls from the selected annotation")
@@ -3388,7 +3389,7 @@ enum ScreenshotFeatureTests {
                 && ScreenshotSupport.joinedWords(recognizedWords, selected: []).isEmpty,
                "out of range or empty selections copy nothing")
         let defaultScreenshotTools = ScreenshotSupport.Tool.editorTools
-        suite.expect(defaultScreenshotTools.count == 15
+        suite.expect(defaultScreenshotTools.count == 16
                 && Array(defaultScreenshotTools.prefix(9))
                     == [.select, .arrow, .pixelate, .crop, .text, .sticker,
                         .rect, .highlight, .freehand],
@@ -3402,8 +3403,8 @@ enum ScreenshotFeatureTests {
         let customScreenshotTools = ScreenshotSupport.Tool.ordered(
             from: "crop,arrow,arrow,invalid")
         suite.expect(Array(customScreenshotTools.prefix(2)) == [.crop, .arrow]
-                && customScreenshotTools.count == 15
-                && Set(customScreenshotTools).count == 15,
+                && customScreenshotTools.count == 16
+                && Set(customScreenshotTools).count == 16,
                "a saved screenshot tool order drops invalid duplicates and appends missing tools")
         suite.expect(ScreenshotSupport.Tool.shortcutTool(number: 1,
                                                    orderRaw: nil,
@@ -3462,6 +3463,14 @@ enum ScreenshotFeatureTests {
                    "the last valid binding for a duplicate tool wins")
             suite.expect(Tool.bindings(from: "text=:17,arrow=:17") == [.arrow: text],
                    "duplicate imported shortcuts have one deterministic owner")
+            for reserved in [GlobalShortcut(keyCode: Int64(kVK_ANSI_X), modifiers: .command),
+                             GlobalShortcut(keyCode: Int64(kVK_ANSI_A), modifiers: .command),
+                             GlobalShortcut(keyCode: Int64(kVK_ANSI_K), modifiers: .command),
+                             GlobalShortcut(keyCode: Int64(kVK_ANSI_I), modifiers: [.command, .shift])] {
+                suite.expect(Tool.isReservedEditorKey(reserved)
+                    && Tool.bindings(from: "text=\(reserved.storageValue)").isEmpty,
+                    "pixel selection command \(reserved.storageValue) stays reserved on read")
+            }
             let commandKeys = [kVK_ANSI_C, kVK_ANSI_S, kVK_ANSI_Z, kVK_ANSI_P, kVK_ANSI_0,
                                kVK_ANSI_1, kVK_ANSI_Equal, kVK_ANSI_Minus, kVK_Delete,
                                kVK_ForwardDelete, kVK_ANSI_W, kVK_ANSI_Q]

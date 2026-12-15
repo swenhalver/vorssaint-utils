@@ -430,7 +430,7 @@ enum ScreenshotImageLayerTests {
 
     private static func startingTool(_ suite: TestSuite) {
         typealias Tool = ScreenshotSupport.Tool
-        for raw in [nil, "", "missing", "select", "crop", "expandCanvas", "image"] {
+        for raw in [nil, "", "missing", "select", "crop", "expandCanvas", "marquee", "image"] {
             suite.expect(Tool.startingTool(remembered: raw) == .arrow,
                          "a new editor opens with arrow instead of \(raw ?? "nothing")")
         }

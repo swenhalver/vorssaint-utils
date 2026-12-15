@@ -461,6 +461,14 @@ def main():
     write("ScreenshotCanvasModel.swift",
           "import AppKit\nextension ScreenshotCanvasModelTests {\nfinal class Host: Fixture {\n"
           + declaration(editor, "    @Published var editingTextID:").replace("@Published ", "", 1)
+          # The fixture holds these values; the editor's observers ride on top.
+          + "".join(declaration(editor, prefix).replace("@Published var", "override var", 1) for prefix in [
+              "    @Published var selectedID:", "    @Published var tool:",
+              "    @Published var color:", "    @Published var stroke:", "    @Published var textSize:", "    @Published var textStyle:",
+              "    @Published var blurLevel:", "    @Published var blurStyle:", "    @Published var blurTextOnly:",
+              "    @Published var arrowStyle:", "    @Published var sticker:",
+              "    @Published var spotlightDimStrength:", "    @Published var annotationShadowsEnabled:",
+              "    @Published var backdropStyle:", "    @Published var watermarkStyle:"])
           + "".join(declaration(editor, prefix) for prefix in [
               "    func pasteImage(", "    func commitCanvasExpansion(",
               "    private var trimmedEditingText:", "    var hasPendingTextChanges:", "    func commitText(",
@@ -473,7 +481,25 @@ def main():
               "    private func finishDrawing(", "    private func updateDraft(",
               "    func selectedAnnotationOwns(", "    private func selectExistingAnnotation(",
               "    private func beginSelectDrag(", "    private func finishSelectDrag(",
-              "    private func syncControls(", "    func wordIndex("])
+              "    private func syncControls(", "    func wordIndex(",
+              "    func duplicateSelected()", "    private func insertMarks(",
+              "    func nudgeSelected(", "    private func registerCoalescedUndo(",
+              "    func dragModifiersChanged(", "    private func showToolStyle()",
+              "    private func showStyle(", "    private var styleTargets:", "    private enum StyleField {",
+              "    private var selectedIndexes:", "    private func copySelectionInPlace()",
+              "    private func selectGroup(", "    private func toggleSelection(", "    func selectAll()",
+              "    func marks(touching", "    func deleteSelected()", "    func copySelectedMark()",
+              "    func pasteCopiedMark(", "    var hasCopiedMark:", "    func selectForContextMenu(",
+              "    private func applyStyleToSelection(", "    private func applyBlurToSelection(",
+              "    private func applyStickerToSelection()", "    var canvasLook:",
+              "    private func lookDidChange(", "    func sliderEditingChanged(",
+              "    private func continuePixelSelectionDrag(", "    private func replaceWithCrop(",
+              "    private final class CopiedPixels {", "    func clearPixelSelection()",
+              "    func selectAllPixels()", "    func invertPixelSelection()", "    func selectedPixels()",
+              "    func rememberCopiedPixels(", "    var hasCopiedPixels:", "    func erasePixelSelection()",
+              "    func liftPixelSelection(", "    func pasteCopiedPixels()", "    func cropToPixelSelection()"])
+          # One line in the editor, so it cannot be cut out like the rest.
+          + "    private static var copiedPixels: CopiedPixels?\n"
           + declaration(editor, "    private func continueSelectDrag(").replace("private func", "func", 1)
           + "}\n}\nextension ScreenshotCanvasModelTests.CloseController {\n"
           + declaration(editor, "    func windowShouldClose(")
@@ -2877,7 +2903,7 @@ def main():
                                    "    func hitTest(", "    private func refreshDirtyState()"])
           + "}\nstruct Bar {\nlet model: Model\n"
           + "".join(declaration(editor_view, prefix).replace("private var", "var", 1)
-                    for prefix in ["    private var showsColorControls:",
+                    for prefix in ["    private var styleTool:", "    private var showsColorControls:",
                                    "    private var showsSpotlightControls:",
                                    "    private var spotlightDimValue:"])
           + declaration(editor_view, "    private func updateHoverCursor(").replace("private func", "func", 1)

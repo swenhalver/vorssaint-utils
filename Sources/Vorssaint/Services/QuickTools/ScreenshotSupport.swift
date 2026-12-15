@@ -1496,7 +1496,7 @@ enum ScreenshotSupport {
     /// compact rows when only those fit, and past that the last tools move
     /// behind an overflow button, as toolbar items that do not fit do.
     struct ToolRailLayout: Equatable {
-        var rowHeight: CGFloat = 29
+        var rowHeight: CGFloat = 28
         var spacing: CGFloat = 2
         /// Tools shown as buttons. The ones after them are in the overflow menu.
         var visibleTools: Int
@@ -1509,7 +1509,7 @@ enum ScreenshotSupport {
             // Every tool and the gear.
             if Self.chromeHeight + CGFloat(toolCount + 1) * (rowHeight + spacing) <= height { return }
             // Compact rows still hold all of them in the shortest editor.
-            rowHeight = 23
+            rowHeight = 22
             spacing = 1
             let rows = Int(((height - Self.chromeHeight) / (rowHeight + spacing)).rounded(.down))
             if rows >= toolCount + 1 { return }
@@ -1536,6 +1536,19 @@ enum ScreenshotSupport {
     /// Return that applied a crop, or chose Edit in the preview, would copy
     /// the capture and close the editor a moment later. A held ⌘V would
     /// stack copies of the same image exactly under the pasted one.
+    /// How far an arrow key moves the selection, in points: one point, or
+    /// ten with Shift, as Keynote and Figma nudge. Nil for any other key.
+    static func nudgeStep(keyCode: Int, shift: Bool) -> CGVector? {
+        let step: CGFloat = shift ? 10 : 1
+        switch keyCode {
+        case kVK_LeftArrow: return CGVector(dx: -step, dy: 0)
+        case kVK_RightArrow: return CGVector(dx: step, dy: 0)
+        case kVK_UpArrow: return CGVector(dx: 0, dy: -step)
+        case kVK_DownArrow: return CGVector(dx: 0, dy: step)
+        default: return nil
+        }
+    }
+
     static func editorIgnoresRepeatedOutputKey(keyCode: Int, command: Bool, isRepeat: Bool) -> Bool {
         isRepeat && (keyCode == kVK_Return || keyCode == kVK_ANSI_KeypadEnter
             || (command && (keyCode == kVK_ANSI_C || keyCode == kVK_ANSI_V)))
@@ -1988,6 +2001,12 @@ enum ScreenshotSupport {
     /// Movement in view points, so clicks keep the same tolerance at every
     /// zoom. Only the pen keeps its path when it returns to the start; other
     /// tools still discard a shape whose endpoints form a click.
+    /// The keys that shape a drag while it runs.
+    struct DragModifiers: Equatable {
+        var shift = false
+        var option = false
+    }
+
     struct EditorDrag {
         private var start: CGPoint = .zero
         private var stayedNearStart = true
@@ -2013,7 +2032,7 @@ enum ScreenshotSupport {
         // Case order is the default rail order and therefore the default
         // mapping for keys 1 through 9. Put the common actions first.
         case select, arrow, pixelate, crop, text, sticker, rect, highlight,
-             freehand, line, ellipse, counter, redact, spotlight, expandCanvas, image
+             freehand, line, ellipse, counter, redact, spotlight, expandCanvas, marquee, image
 
         /// Content-only image annotations never appear in the tool rail.
         static var editorTools: [Tool] { allCases.filter { $0 != .image } }
@@ -2028,7 +2047,8 @@ enum ScreenshotSupport {
         var dragsRect: Bool {
             switch self {
             case .rect, .ellipse, .highlight, .pixelate, .redact, .spotlight: return true
-            case .select, .arrow, .line, .freehand, .text, .sticker, .counter, .crop, .expandCanvas, .image:
+            case .select, .arrow, .line, .freehand, .text, .sticker, .counter, .crop, .expandCanvas,
+                 .marquee, .image:
                 return false
             }
         }
@@ -2038,12 +2058,68 @@ enum ScreenshotSupport {
             dragsRect || self == .sticker || self == .image
         }
 
-        /// The tool a new editor opens with. Select, crop and expand canvas
-        /// act on the capture as a whole and an image is never picked by
-        /// hand, so each falls back to arrow and the editor opens ready to draw.
-        static func startingTool(remembered raw: String?) -> Tool {
+        /// The tool a new editor opens with. Select, crop, expand canvas and
+        /// the pixel selection act on the capture as a whole and an image is
+        /// never picked by hand, so each falls back to arrow and the editor
+        /// opens ready to draw.
+        static func startingTool(remembered raw: String?, hiddenRaw: String? = nil) -> Tool {
             let tool = Tool(rawValue: raw ?? "") ?? .arrow
-            return [.select, .crop, .expandCanvas, .image].contains(tool) ? .arrow : tool
+            let starting = [.select, .crop, .expandCanvas, .marquee, .image].contains(tool) ? .arrow : tool
+            return visible(starting, hiddenRaw: hiddenRaw)
+        }
+
+        /// Select is the editor's resting tool, so it always stays on the
+        /// rail; image is never on the rail to begin with.
+        var canHideFromRail: Bool { self != .select && self != .image }
+
+        /// Tools unticked in Editor tools. Unknown, duplicate and unhideable
+        /// ids are dropped, so an edited backup cannot hide Select.
+        static func hiddenTools(from raw: String?) -> Set<Tool> {
+            Set((raw ?? "").split(separator: ",").compactMap { Tool(rawValue: String($0)) }
+                .filter(\.canHideFromRail))
+        }
+
+        static func hiddenStorage(_ hidden: Set<Tool>) -> String {
+            editorTools.filter { hidden.contains($0) && $0.canHideFromRail }
+                .map(\.rawValue).joined(separator: ",")
+        }
+
+        static func settingHidden(_ isHidden: Bool, for tool: Tool, hiddenRaw: String?) -> String {
+            var hidden = hiddenTools(from: hiddenRaw)
+            if isHidden { hidden.insert(tool) } else { hidden.remove(tool) }
+            return hiddenStorage(hidden)
+        }
+
+        /// The rail: the saved order without the hidden tools.
+        static func railTools(orderRaw: String?, hiddenRaw: String?) -> [Tool] {
+            let hidden = hiddenTools(from: hiddenRaw)
+            return ordered(from: orderRaw).filter { !hidden.contains($0) }
+        }
+
+        /// A tool the rail no longer shows cannot stay active: the editor
+        /// falls back to Select, which is never hidden.
+        static func visible(_ tool: Tool, hiddenRaw: String?) -> Tool {
+            hiddenTools(from: hiddenRaw).contains(tool) ? .select : tool
+        }
+
+        /// Drag and drop in Editor tools: moves `tool` so it lands before the
+        /// row at `offset` in the full saved order (hidden rows included);
+        /// `offset == count` puts it last. Same storage the rail reads.
+        static func moving(_ tool: Tool, toOffset offset: Int, orderRaw: String?) -> String {
+            var order = ordered(from: orderRaw)
+            if let current = order.firstIndex(of: tool) {
+                let destination = max(0, min(offset, order.count))
+                order.remove(at: current)
+                order.insert(tool, at: current < destination ? destination - 1 : destination)
+            }
+            return order.map(\.rawValue).joined(separator: ",")
+        }
+
+        /// Whether dropping `tool` at `offset` would leave the order as it is,
+        /// so the insertion line is not drawn for a no-op.
+        static func dropChangesOrder(_ tool: Tool, toOffset offset: Int, orderRaw: String?) -> Bool {
+            guard let current = ordered(from: orderRaw).firstIndex(of: tool) else { return false }
+            return offset != current && offset != current + 1
         }
 
         /// Saved ids first, then any tools added by a later version in the
@@ -2063,20 +2139,23 @@ enum ScreenshotSupport {
             return result
         }
 
+        /// Digits follow the rail as drawn, so hidden tools take no number.
         static func shortcutTool(number: Int,
                                  orderRaw: String?,
-                                 enabled: Bool) -> Tool? {
+                                 enabled: Bool,
+                                 hiddenRaw: String? = nil) -> Tool? {
             guard enabled, (1...shortcutLimit).contains(number) else { return nil }
-            let order = ordered(from: orderRaw)
+            let order = railTools(orderRaw: orderRaw, hiddenRaw: hiddenRaw)
             let index = number - 1
             return order.indices.contains(index) ? order[index] : nil
         }
 
         static func shortcutNumber(for tool: Tool,
                                    orderRaw: String?,
-                                   enabled: Bool) -> Int? {
+                                   enabled: Bool,
+                                   hiddenRaw: String? = nil) -> Int? {
             guard enabled,
-                  let index = ordered(from: orderRaw).firstIndex(of: tool),
+                  let index = railTools(orderRaw: orderRaw, hiddenRaw: hiddenRaw).firstIndex(of: tool),
                   index < shortcutLimit
             else { return nil }
             return index + 1
@@ -2118,29 +2197,41 @@ enum ScreenshotSupport {
             let key = Int(shortcut.keyCode)
             if shortcut.modifiers.contains(.command) {
                 // The editor's Command branch also accepts extra modifiers.
-                return [kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_S, kVK_ANSI_Z, kVK_ANSI_P,
+                // Cut, Select All, Crop to Selection and Invert Selection
+                // answer only their exact keys, so ⌃⌥⌘K stays free for a tool.
+                let exact = shortcut.modifiers.intersection(.validMask)
+                if exact == .command, [kVK_ANSI_X, kVK_ANSI_A, kVK_ANSI_K].contains(key) { return true }
+                if exact == [.command, .shift], key == kVK_ANSI_I { return true }
+                return [kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_D, kVK_ANSI_S, kVK_ANSI_Z, kVK_ANSI_P,
                         kVK_ANSI_0, kVK_ANSI_1, kVK_ANSI_Equal, kVK_ANSI_Minus,
                         kVK_Delete, kVK_ForwardDelete, kVK_ANSI_W, kVK_ANSI_Q].contains(key)
             }
             return !shortcut.modifiers.hasPrimaryModifier
                 && [kVK_Escape, kVK_Return, kVK_ANSI_KeypadEnter,
-                    kVK_Delete, kVK_ForwardDelete].contains(key)
+                    kVK_Delete, kVK_ForwardDelete,
+                    // The arrows nudge the selection, Shift or not.
+                    kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow].contains(key)
         }
 
         static func shortcutTool(keyCode: Int64, modifiers: GlobalShortcutModifiers,
                                  number: Int? = nil, orderRaw: String?,
-                                 bindingsRaw: String?, enabled: Bool, capsLockOn: Bool = false) -> Tool? {
+                                 bindingsRaw: String?, enabled: Bool, capsLockOn: Bool = false,
+                                 hiddenRaw: String? = nil) -> Tool? {
             guard enabled else { return nil }
             let bindings = activeBindings(from: bindingsRaw, capsLockOn: capsLockOn)
             // The event's printed digit is authoritative, including input
             // methods whose output differs from the underlying keycap table.
             if !modifiers.hasPrimaryModifier, let number, (1...shortcutLimit).contains(number) {
-                guard let tool = shortcutTool(number: number, orderRaw: orderRaw, enabled: true),
+                guard let tool = shortcutTool(number: number, orderRaw: orderRaw, enabled: true,
+                                              hiddenRaw: hiddenRaw),
                       bindings[tool] == nil else { return nil }
                 return tool
             }
+            // A hidden tool keeps its saved key for when it comes back, but
+            // the key does nothing while the tool is off the rail.
+            let hidden = hiddenTools(from: hiddenRaw)
             let shortcut = GlobalShortcut(keyCode: keyCode, modifiers: modifiers)
-            return editorTools.first(where: { bindings[$0] == shortcut })
+            return editorTools.first(where: { !hidden.contains($0) && bindings[$0] == shortcut })
         }
 
         /// The rail slot a recorded key names, read from what the key types
@@ -2163,12 +2254,14 @@ enum ScreenshotSupport {
         /// binding's caps, or the position digit of an unbound tool in the
         /// first nine.
         static func shortcutLabel(for tool: Tool, orderRaw: String?,
-                                  bindingsRaw: String?, enabled: Bool, capsLockOn: Bool = false) -> String? {
-            guard enabled else { return nil }
+                                  bindingsRaw: String?, enabled: Bool, capsLockOn: Bool = false,
+                                  hiddenRaw: String? = nil) -> String? {
+            guard enabled, !hiddenTools(from: hiddenRaw).contains(tool) else { return nil }
             if let binding = activeBindings(from: bindingsRaw, capsLockOn: capsLockOn)[tool] {
                 return binding.displayString
             }
-            return shortcutNumber(for: tool, orderRaw: orderRaw, enabled: true).map(String.init)
+            return shortcutNumber(for: tool, orderRaw: orderRaw, enabled: true,
+                                  hiddenRaw: hiddenRaw).map(String.init)
         }
 
         /// Why a recorded key cannot become a binding, or nil when it can.
@@ -2207,31 +2300,46 @@ enum ScreenshotSupport {
         /// A recorded digit moves the tool; clearing moves it below the first
         /// nine. Other bindings stay attached to their tools through reorders.
         static func assigningBinding(_ shortcut: GlobalShortcut?, digit: Int? = nil,
-                                     to tool: Tool, orderRaw: String?, bindingsRaw: String?)
+                                     to tool: Tool, orderRaw: String?, bindingsRaw: String?,
+                                     hiddenRaw: String? = nil)
             -> (orderRaw: String, bindingsRaw: String) {
             var bindings = bindings(from: bindingsRaw)
             bindings[tool] = digit == nil ? shortcut : nil
             let order = shortcut == nil || digit != nil
-                ? assigningShortcut(digit, to: tool, orderRaw: orderRaw)
+                ? assigningShortcut(digit, to: tool, orderRaw: orderRaw, hiddenRaw: hiddenRaw)
                 : ordered(from: orderRaw)
             return (order.map(\.rawValue).joined(separator: ","), bindingsStorage(bindings))
         }
 
         /// Assigning a number is the same operation as moving the tool into
         /// that numbered rail slot. Choosing no shortcut moves it just below
-        /// the first nine, where it remains available without a key.
+        /// the first nine, where it remains available without a key. Slots
+        /// count only the tools the rail shows; hidden tools keep their
+        /// place in the saved order around them.
         static func assigningShortcut(_ number: Int?,
                                       to tool: Tool,
-                                      orderRaw: String?) -> [Tool] {
+                                      orderRaw: String?,
+                                      hiddenRaw: String? = nil) -> [Tool] {
             var order = ordered(from: orderRaw)
+            let hidden = hiddenTools(from: hiddenRaw)
             guard let current = order.firstIndex(of: tool) else { return order }
-            if number == nil, current >= shortcutLimit { return order }
+            let slot = order.filter { !hidden.contains($0) }.firstIndex(of: tool) ?? shortcutLimit
+            if number == nil, slot >= shortcutLimit { return order }
             order.remove(at: current)
-            let destination: Int
+            let shown = order.filter { !hidden.contains($0) }
+            let target: Int
             if let number, (1...shortcutLimit).contains(number) {
-                destination = min(number - 1, order.count)
+                target = min(number - 1, shown.count)
             } else {
-                destination = min(shortcutLimit, order.count)
+                target = min(shortcutLimit, shown.count)
+            }
+            let destination: Int
+            if target < shown.count, let index = order.firstIndex(of: shown[target]) {
+                destination = index
+            } else if let last = shown.last, let index = order.firstIndex(of: last) {
+                destination = index + 1
+            } else {
+                destination = 0
             }
             order.insert(tool, at: destination)
             return order
@@ -2351,6 +2459,17 @@ enum ScreenshotSupport {
         }
     }
 
+    /// How a caption sits on the capture: plain letters in its colour, its
+    /// letters on a rounded block of that colour, or white letters with a
+    /// dark outline that read on anything.
+    enum TextStyleID: String, CaseIterable {
+        case plain, pill, outline
+
+        static func sanitized(_ raw: String?) -> TextStyleID {
+            TextStyleID(rawValue: raw ?? "") ?? .plain
+        }
+    }
+
     /// What a blur area does to what is under it. Pixelate was the only style
     /// before, so it stays the default.
     enum BlurStyleID: String, CaseIterable {
@@ -2447,6 +2566,7 @@ enum ScreenshotSupport {
         var color: ColorID
         var stroke: StrokeID
         var textSize: Int
+        var textStyle: TextStyleID
         var blurLevel: Int
         var blurStyle: BlurStyleID
         /// A blur area that covers only the text recognized inside it.
@@ -2465,6 +2585,7 @@ enum ScreenshotSupport {
              color: ColorID = .red,
              stroke: StrokeID = .medium,
              textSize: Int = ScreenshotSupport.defaultTextSize,
+             textStyle: TextStyleID = .plain,
              blurLevel: Int = BlurStrength.defaultLevel,
              blurStyle: BlurStyleID = .pixelate,
              blurTextOnly: Bool = false,
@@ -2481,6 +2602,7 @@ enum ScreenshotSupport {
             self.color = color
             self.stroke = stroke
             self.textSize = textSize
+            self.textStyle = textStyle
             self.blurLevel = blurLevel
             self.blurStyle = blurStyle
             self.blurTextOnly = blurTextOnly
@@ -2493,6 +2615,44 @@ enum ScreenshotSupport {
             self.imageAsset = imageAsset
             self.renderReferenceSize = renderReferenceSize
         }
+
+        /// The same mark under a new identity, for copies and duplicates.
+        func copy() -> Annotation {
+            Annotation(id: UUID(), tool: tool, rect: rect, points: points, text: text,
+                       color: color, stroke: stroke, textSize: textSize, textStyle: textStyle,
+                       blurLevel: blurLevel, blurStyle: blurStyle,
+                       blurTextOnly: blurTextOnly, arrowStyle: arrowStyle,
+                       scribbleSeed: scribbleSeed, number: number,
+                       imageAsset: imageAsset, renderReferenceSize: renderReferenceSize)
+        }
+
+        /// The box the mark's geometry spans: its rect, or its points' box.
+        var bounds: CGRect {
+            guard !points.isEmpty else { return rect.standardized }
+            let xs = points.map(\.x), ys = points.map(\.y)
+            return CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+        }
+
+        /// The mark's place on the canvas: its bounds, or its points' centre.
+        var center: CGPoint {
+            guard !points.isEmpty else { return CGPoint(x: rect.midX, y: rect.midY) }
+            let xs = points.map(\.x), ys = points.map(\.y)
+            return CGPoint(x: (xs.min()! + xs.max()!) / 2, y: (ys.min()! + ys.max()!) / 2)
+        }
+
+        /// The same mark moved. An image layer keeps whole pixels, so it
+        /// still exports pixel for pixel.
+        func offsetBy(dx: CGFloat, dy: CGFloat) -> Annotation {
+            var moved = self
+            if tool == .image {
+                moved.rect.origin = CGPoint(x: (rect.minX + dx).rounded(), y: (rect.minY + dy).rounded())
+            } else if points.isEmpty {
+                moved.rect = rect.offsetBy(dx: dx, dy: dy)
+            } else {
+                moved.points = points.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
+            }
+            return moved
+        }
     }
 
     /// The style values the editor controls should show for a picked mark.
@@ -2504,6 +2664,7 @@ enum ScreenshotSupport {
         var blurLevel: Int? = nil
         var blurStyle: BlurStyleID? = nil
         var blurTextOnly: Bool? = nil
+        var textStyle: TextStyleID? = nil
     }
 
     static func selectionStyle(for annotation: Annotation) -> SelectionStyle {
@@ -2520,7 +2681,8 @@ enum ScreenshotSupport {
             return SelectionStyle(color: annotation.color,
                                   stroke: nil,
                                   arrowStyle: nil,
-                                  textSize: annotation.textSize)
+                                  textSize: annotation.textSize,
+                                  textStyle: annotation.textStyle)
         case .highlight, .counter, .redact:
             return SelectionStyle(color: annotation.color,
                                   stroke: nil,
@@ -2532,11 +2694,142 @@ enum ScreenshotSupport {
                                   blurLevel: annotation.blurLevel,
                                   blurStyle: annotation.blurStyle,
                                   blurTextOnly: annotation.blurTextOnly)
-        case .sticker, .select, .crop, .spotlight, .expandCanvas, .image:
+        case .sticker, .select, .crop, .spotlight, .expandCanvas, .marquee, .image:
             return SelectionStyle(color: nil,
                                   stroke: nil,
                                   arrowStyle: nil)
         }
+    }
+
+    /// What each tool draws with next, remembered between captures. Every
+    /// tool keeps its own colour and thickness; the settings only one tool
+    /// has are kept once. Picking a mark only shows its style in the bar;
+    /// choosing a style in the bar is what changes these.
+    struct ToolStyles: Equatable {
+        struct Look: Equatable {
+            var color: ColorID
+            var stroke: StrokeID
+        }
+
+        /// Colour and thickness for a tool nothing was chosen for yet.
+        var fallback: Look
+        private(set) var looks: [Tool: Look] = [:]
+        var textSize: Int
+        var textStyle: TextStyleID
+        var arrowStyle: ArrowStyleID
+        var blurLevel: Int
+        var blurStyle: BlurStyleID
+        var blurTextOnly: Bool
+        var sticker: StickerID
+
+        init(fallback: Look = Look(color: .red, stroke: .medium),
+             textSize: Int = ScreenshotSupport.defaultTextSize,
+             textStyle: TextStyleID = .plain,
+             arrowStyle: ArrowStyleID = .filled,
+             blurLevel: Int = BlurStrength.defaultLevel,
+             blurStyle: BlurStyleID = .pixelate,
+             blurTextOnly: Bool = false,
+             sticker: StickerID = .check) {
+            self.fallback = fallback
+            self.textSize = textSize
+            self.textStyle = textStyle
+            self.arrowStyle = arrowStyle
+            self.blurLevel = blurLevel
+            self.blurStyle = blurStyle
+            self.blurTextOnly = blurTextOnly
+            self.sticker = sticker
+        }
+
+        /// A highlighter starts yellow and a redaction black; every other
+        /// tool starts with the shared fallback.
+        static func defaultLook(for tool: Tool, fallback: Look) -> Look {
+            switch tool {
+            case .highlight: return Look(color: .yellow, stroke: fallback.stroke)
+            case .redact: return Look(color: .black, stroke: fallback.stroke)
+            default: return fallback
+            }
+        }
+
+        subscript(tool: Tool) -> Look {
+            get { looks[tool] ?? Self.defaultLook(for: tool, fallback: fallback) }
+            set { looks[tool] = newValue }
+        }
+
+        /// Everything the style bar shows for a tool before a mark is picked.
+        func barStyle(for tool: Tool) -> SelectionStyle {
+            SelectionStyle(color: self[tool].color, stroke: self[tool].stroke,
+                           arrowStyle: arrowStyle, textSize: textSize,
+                           blurLevel: blurLevel, blurStyle: blurStyle,
+                           blurTextOnly: blurTextOnly, textStyle: textStyle)
+        }
+
+        /// Only the colours and thicknesses go in the JSON; the one-tool
+        /// settings keep their own defaults.
+        func encodedLooks() -> String {
+            let object = Dictionary(uniqueKeysWithValues: looks.map { tool, look in
+                (tool.rawValue, ["color": look.color.rawValue, "stroke": look.stroke.rawValue])
+            })
+            guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+            else { return "" }
+            return String(data: data, encoding: .utf8) ?? ""
+        }
+
+        /// Unknown tools and values are dropped, so a later version's or a
+        /// damaged entry falls back to the tool's default.
+        mutating func decodeLooks(_ raw: String?) {
+            looks = [:]
+            guard let data = raw?.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: [String: String]]
+            else { return }
+            for (rawTool, values) in object {
+                guard let tool = Tool(rawValue: rawTool),
+                      let color = ColorID(rawValue: values["color"] ?? ""),
+                      let stroke = StrokeID(rawValue: values["stroke"] ?? "")
+                else { continue }
+                looks[tool] = Look(color: color, stroke: stroke)
+            }
+        }
+    }
+
+    /// What the capture looks like around and over its marks. Undo keeps it
+    /// with each step, so changing any of it can be taken back.
+    struct CanvasLook: Equatable {
+        var backdrop: BackdropStyle
+        var watermark: WatermarkStyle
+        var shadows: Bool
+        var spotlightDim: CGFloat
+    }
+
+    /// The undo run a change to the look joins. A slider, a colour well or
+    /// typing changes one value over and over and settles into one step for
+    /// it; a choice such as a preset, a kind or a toggle is a step of its
+    /// own (nil).
+    static func lookUndoRun(from old: CanvasLook, to new: CanvasLook) -> String? {
+        var changed: [String] = []
+        if old.shadows != new.shadows { changed.append("shadows") }
+        if old.spotlightDim != new.spotlightDim { changed.append("spotlightDim") }
+        let (a, b) = (old.backdrop, new.backdrop)
+        if a.kind != b.kind || a.presetID != b.presetID || a.imagePath != b.imagePath {
+            changed.append("backdrop")
+        } else if a.colors != b.colors {
+            changed.append("backdrop.colors")
+        }
+        if a.padding != b.padding { changed.append("backdrop.padding") }
+        if a.cornerRadius != b.cornerRadius { changed.append("backdrop.corners") }
+        if a.blur != b.blur { changed.append("backdrop.blur") }
+        let (c, d) = (old.watermark, new.watermark)
+        if c.kind != d.kind || c.imagePath != d.imagePath || c.color != d.color || c.anchor != d.anchor {
+            changed.append("watermark")
+        }
+        if c.text != d.text { changed.append("watermark.text") }
+        if c.size != d.size { changed.append("watermark.size") }
+        if c.opacity != d.opacity { changed.append("watermark.opacity") }
+        if c.rotation != d.rotation { changed.append("watermark.rotation") }
+        let continuous: Set = ["spotlightDim", "backdrop.colors", "backdrop.padding", "backdrop.corners",
+                               "backdrop.blur", "watermark.text", "watermark.size", "watermark.opacity",
+                               "watermark.rotation"]
+        guard changed.count == 1, let run = changed.first, continuous.contains(run) else { return nil }
+        return run
     }
 
     /// Which way a selected annotation moves through the drawing order.
@@ -2629,6 +2922,50 @@ enum ScreenshotSupport {
         }
         return CGRect(x: min(minX, maxX), y: min(minY, maxY),
                       width: abs(maxX - minX), height: abs(maxY - minY))
+    }
+
+    /// The same, keeping the rectangle's proportions when `keepingAspect` and
+    /// a corner is dragged (Shift on a corner grip). The opposite corner
+    /// stays put; edge grips still stretch one side.
+    static func resizedRect(_ rect: CGRect, dragging handle: Handle, to point: CGPoint,
+                            keepingAspect: Bool) -> CGRect {
+        let corners: [Handle] = [.topLeft, .topRight, .bottomRight, .bottomLeft]
+        guard keepingAspect, corners.contains(handle), rect.width > 0, rect.height > 0 else {
+            return resizedRect(rect, dragging: handle, to: point)
+        }
+        let left = handle == .topLeft || handle == .bottomLeft
+        let top = handle == .topLeft || handle == .topRight
+        let anchor = CGPoint(x: left ? rect.maxX : rect.minX, y: top ? rect.maxY : rect.minY)
+        let dx = point.x - anchor.x, dy = point.y - anchor.y
+        let factor = max(abs(dx) / rect.width, abs(dy) / rect.height)
+        // Crossing over the anchor flips the box, the way a free drag does.
+        let width = rect.width * factor * (dx == 0 ? (left ? -1 : 1) : (dx < 0 ? -1 : 1))
+        let height = rect.height * factor * (dy == 0 ? (top ? -1 : 1) : (dy < 0 ? -1 : 1))
+        return CGRect(x: min(anchor.x, anchor.x + width), y: min(anchor.y, anchor.y + height),
+                      width: abs(width), height: abs(height))
+    }
+
+    /// `point` moved onto the nearest 45° line through `origin` (Shift on
+    /// a line or arrow end), keeping as much of the drag as lies along it.
+    static func angleSnappedPoint(_ point: CGPoint, from origin: CGPoint) -> CGPoint {
+        let dx = point.x - origin.x, dy = point.y - origin.y
+        guard dx != 0 || dy != 0 else { return point }
+        let diagonal = CGFloat(0.5).squareRoot()
+        let directions: [CGVector] = [
+            CGVector(dx: 1, dy: 0), CGVector(dx: diagonal, dy: diagonal),
+            CGVector(dx: 0, dy: 1), CGVector(dx: -diagonal, dy: diagonal),
+            CGVector(dx: -1, dy: 0), CGVector(dx: -diagonal, dy: -diagonal),
+            CGVector(dx: 0, dy: -1), CGVector(dx: diagonal, dy: -diagonal),
+        ]
+        let octant = Int((atan2(dy, dx) / (.pi / 4)).rounded())
+        let direction = directions[(octant % 8 + 8) % 8]
+        let length = dx * direction.dx + dy * direction.dy
+        return CGPoint(x: origin.x + length * direction.dx, y: origin.y + length * direction.dy)
+    }
+
+    /// A move held to its main axis (Shift while dragging a mark).
+    static func axisConstrainedDelta(_ delta: CGPoint) -> CGPoint {
+        abs(delta.x) >= abs(delta.y) ? CGPoint(x: delta.x, y: 0) : CGPoint(x: 0, y: delta.y)
     }
 
     /// Moves an existing crop without resizing it, stopping cleanly at the
@@ -3041,6 +3378,24 @@ enum ScreenshotSupport {
                                 + pathPerpendicular.y * sideOffset
                                 + pathDirection.y * forwardOffset)
         }
+    }
+
+    /// Whether a segment touches a box: an end inside it, or a crossing of
+    /// one of its edges. A marquee picks lines and strokes this way.
+    static func segment(_ start: CGPoint, _ end: CGPoint, intersects rect: CGRect) -> Bool {
+        let box = rect.standardized
+        if box.contains(start) || box.contains(end) { return true }
+        func cross(_ o: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+            (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+        }
+        func crosses(_ p1: CGPoint, _ p2: CGPoint) -> Bool {
+            let d1 = cross(p1, p2, start), d2 = cross(p1, p2, end)
+            let d3 = cross(start, end, p1), d4 = cross(start, end, p2)
+            return (d1 > 0) != (d2 > 0) && (d3 > 0) != (d4 > 0)
+        }
+        let corners = [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY),
+                       CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: box.minX, y: box.maxY)]
+        return (0..<4).contains { crosses(corners[$0], corners[($0 + 1) % 4]) }
     }
 
     /// Distance from a point to a segment, for hit-testing lines and arrows.

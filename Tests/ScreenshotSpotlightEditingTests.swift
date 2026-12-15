@@ -32,11 +32,16 @@ enum ScreenshotSpotlightEditingTests {
         var tool: ScreenshotSupport.Tool = .spotlight
         var annotations: [ScreenshotSupport.Annotation] = []
         var selectedID: UUID?
+        var selectedIDs: Set<UUID> = []
         var draftID: UUID?
         let scale: CGFloat = 1
         let imageSize = CGSize(width: 200, height: 100)
         var dragStart: CGPoint = .zero
         var dragRegistered = false
+        var copiesOnMove = false
+        var gestureTool: ScreenshotSupport.Tool = .select
+        var pointerTool: ScreenshotSupport.Tool { tool }
+        var pressCommittedText = false
         var editingSelectedAnnotation = false
         var cropDraft: CGRect?
         var cropLoupePoint: CGPoint?
@@ -48,6 +53,10 @@ enum ScreenshotSpotlightEditingTests {
         var expansionHandle: ScreenshotSupport.Handle?
         var expansionStartPoint: CGPoint?
         var expansionRejected = false
+        enum PixelDraw { case replace, add, subtract, move }
+        var pixelDraw: PixelDraw?
+        var pixelSelectionBase: ScreenshotPixelSelection?
+        var pixelSelection: ScreenshotPixelSelection?
         let currentDisplayZoom: CGFloat = 1
         var color: ScreenshotSupport.ColorID = .red
         var stroke: ScreenshotSupport.StrokeID = .medium
@@ -55,6 +64,7 @@ enum ScreenshotSpotlightEditingTests {
         var blurLevel = ScreenshotSupport.BlurStrength.defaultLevel
         var blurStyle: ScreenshotSupport.BlurStyleID = .pixelate
         var blurTextOnly = false
+        var toolStyles = ScreenshotSupport.ToolStyles()
         var selectDrags: [CGPoint] = []
 
         let baseImage: CGImage
@@ -77,6 +87,8 @@ enum ScreenshotSpotlightEditingTests {
 
         var registeredUndo = 0
         func registerUndo() { registeredUndo += 1 }
+        var lookChanges = 0
+        func lookDidChange(_ revert: (inout ScreenshotSupport.CanvasLook) -> Void) { lookChanges += 1 }
         func wordIndex(at point: CGPoint) -> Int? { nil }
         func beginSelectDrag(at point: CGPoint) { selectDrags.append(point) }
         @discardableResult
@@ -188,8 +200,9 @@ enum ScreenshotSpotlightEditingTests {
 
         let remembering = Model(image: image)
         remembering.spotlightDimStrength = 0.35
-        suite.expect(UserDefaults.standard.doubles[DefaultsKey.screenshotSpotlightDim] == 0.35,
-               "moving the dim remembers it for the next capture")
+        suite.expect(UserDefaults.standard.doubles[DefaultsKey.screenshotSpotlightDim] == 0.35
+                && remembering.lookChanges == 1,
+               "moving the dim remembers it for the next capture and offers it to undo")
 
         let dimming = Model(image: image)
         let dim = Bar(model: dimming).spotlightDimValue

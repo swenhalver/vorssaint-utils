@@ -12,7 +12,6 @@ struct ScreenshotEditorView: View {
     @ObservedObject private var l10n = L10n.shared
     @StateObject private var keyboard = ScreenshotShortcutContext()
 
-    @FocusState private var textFieldFocused: Bool
     @State private var expansionDragZoom: CGFloat?
     @State private var dragInFlight = false
     @State private var drag = ScreenshotSupport.EditorDrag()
@@ -30,6 +29,7 @@ struct ScreenshotEditorView: View {
     @AppStorage(DefaultsKey.screenshotToolOrder) private var toolOrderRaw =
         ScreenshotSupport.Tool.defaultOrderStorage
     @AppStorage(DefaultsKey.screenshotToolShortcuts) private var bindingsRaw = ""
+    @AppStorage(DefaultsKey.screenshotHiddenTools) private var hiddenToolsRaw = ""
     @AppStorage(DefaultsKey.screenshotToolShortcutsEnabled) private var toolShortcutsEnabled = true
     @AppStorage(DefaultsKey.screenshotSharingEnabled) private var sharingEnabled = true
     @AppStorage(DefaultsKey.shelfEnabled) private var shelfEnabled = false
@@ -76,6 +76,15 @@ struct ScreenshotEditorView: View {
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: model.backdropStyle)
         .onChange(of: model.tool) { old, new in
             if old == .expandCanvas, new != .expandCanvas { expansionDragZoom = nil }
+        }
+        .onChange(of: hiddenToolsRaw) { _, hidden in
+            // Unticking the active tool in Editor tools leaves Select in hand.
+            let tool = ScreenshotSupport.Tool.visible(model.tool, hiddenRaw: hidden)
+            if tool != model.tool { selectTool(tool) }
+        }
+        .onChange(of: model.commandHeld) { _, _ in
+            // Command turns the pointer into Select without a move to show it.
+            if let point = model.hoverImagePoint { updateHoverCursor(at: point) }
         }
         .onChange(of: model.expansionDraft) { _, draft in
             if draft == nil, !model.expansionRejected { expansionDragZoom = nil }
@@ -252,8 +261,11 @@ struct ScreenshotEditorView: View {
         .onContinuousHover { phase in
             switch phase {
             case .active(let location):
-                updateHoverCursor(at: imagePoint(from: location, zoom: zoom))
+                let point = imagePoint(from: location, zoom: zoom)
+                model.hoverImagePoint = point
+                updateHoverCursor(at: point)
             case .ended:
+                model.hoverImagePoint = nil
                 NSCursor.arrow.set()
             }
         }
@@ -262,6 +274,22 @@ struct ScreenshotEditorView: View {
         }
         .overlay(alignment: .topLeading) {
             cropLoupeOverlay(zoom: zoom, canvasSize: canvasSize)
+        }
+        .overlay(alignment: .topLeading) {
+            if let selection = model.pixelSelection {
+                ScreenshotMarchingAnts(outline: selection.outline,
+                                       inset: model.backdropPaddingPixels, zoom: zoom)
+                    .frame(width: canvasSize.width, height: canvasSize.height)
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            ZStack(alignment: .topLeading) {
+                positionReadout(zoom: zoom, canvasSize: canvasSize)
+            }
+            .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading)
+            .allowsHitTesting(false)
+            .animation(.easeOut(duration: 0.18), value: model.showsPositionReadout)
         }
     }
 
@@ -427,13 +455,17 @@ struct ScreenshotEditorView: View {
                     dragInFlight = true
                     drag.begin(at: value.startLocation)
                     dragCanvasArea = available
+                    let committedText = model.editingTextID != nil
                     commitEditingTextIfNeeded()
-                    model.beginDrag(at: imagePoint(from: value.startLocation, zoom: zoom))
+                    model.beginDrag(at: imagePoint(from: value.startLocation, zoom: zoom),
+                                    copying: NSEvent.modifierFlags.contains(.shift),
+                                    subtracting: NSEvent.modifierFlags.contains(.option),
+                                    afterCommittingText: committedText)
                     if value.location != value.startLocation {
-                        model.continueDrag(to: point)
+                        model.continueDrag(to: point, modifiers: Self.dragModifiers)
                     }
                 } else {
-                    model.continueDrag(to: point)
+                    model.continueDrag(to: point, modifiers: Self.dragModifiers)
                 }
                 drag.update(to: value.location)
             }
@@ -444,18 +476,21 @@ struct ScreenshotEditorView: View {
                 let point = imagePoint(from: value.location, zoom: zoom)
                 drag.update(to: value.location)
                 if model.tool == .expandCanvas { model.continueDrag(to: point) }
-                let isTap = drag.isTap(for: model.tool)
-                if isTap, model.tool == .text || model.tool == .sticker || model.tool == .counter,
+                let tool = model.gestureTool
+                let isTap = drag.isTap(for: tool)
+                if isTap, tool == .text || tool == .sticker || tool == .counter,
                    !CGRect(origin: .zero, size: model.imageSize).contains(point) {
                     return
                 }
                 model.endDrag(at: point, isTap: isTap)
-                if model.editingTextID != nil {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                        textFieldFocused = true
-                    }
-                }
             }
+    }
+
+    /// Shift and Option as they are now, not as they were at the press.
+    private static var dragModifiers: ScreenshotSupport.DragModifiers {
+        let flags = NSEvent.modifierFlags
+        return ScreenshotSupport.DragModifiers(shift: flags.contains(.shift),
+                                               option: flags.contains(.option))
     }
 
     private func imagePoint(from viewPoint: CGPoint, zoom: CGFloat) -> CGPoint {
@@ -467,16 +502,46 @@ struct ScreenshotEditorView: View {
         // The same rule a press follows: a spotlight region offers only its
         // handles and edge while its tool is active, and expanding the canvas
         // never moves a mark.
-        if model.tool != .select, model.tool != .expandCanvas,
-           model.selectedAnnotationOwns(point, includingInterior: model.tool != .spotlight) {
+        let tool = model.pointerTool
+        if tool == .marquee, model.pixelSelection?.contains(point) == true {
+            // A drag inside the selection carries its pixels.
             NSCursor.openHand.set()
-        } else if model.tool != .select {
+        } else if tool != .select, tool != .expandCanvas,
+           model.selectedAnnotationOwns(point, includingInterior: tool != .spotlight) {
+            NSCursor.openHand.set()
+        } else if tool != .select {
             NSCursor.crosshair.set()
         } else if model.wordIndex(at: point) != nil {
             // Recognized text under the cursor reads as text.
             NSCursor.iBeam.set()
         } else {
             NSCursor.arrow.set()
+        }
+    }
+
+    // MARK: - Position readout
+
+    /// Where a nudged mark's top left sits, in points, just above it.
+    @ViewBuilder
+    private func positionReadout(zoom: CGFloat, canvasSize: CGSize) -> some View {
+        if model.showsPositionReadout, let selectedID = model.selectedID,
+           let selected = model.annotations.first(where: { $0.id == selectedID }) {
+            let bounds = selected.bounds
+            let pad = model.backdropPaddingPixels
+            let x = Int((bounds.minX / model.scale).rounded())
+            let y = Int((bounds.minY / model.scale).rounded())
+            let above = (bounds.minY + pad) * zoom - 16
+            let below = (bounds.maxY + pad) * zoom + 16
+            Text("x \(x) · y \(y)")
+                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.black.opacity(0.72), in: Capsule(style: .continuous))
+                .fixedSize()
+                .position(x: min(max((bounds.midX + pad) * zoom, 44), max(44, canvasSize.width - 44)),
+                          y: above >= 12 ? above : min(below, max(12, canvasSize.height - 12)))
+                .transition(.opacity)
         }
     }
 
@@ -562,37 +627,58 @@ struct ScreenshotEditorView: View {
 
     // MARK: - Selection and crop chrome
 
+    /// A dashed outline on every picked mark, with grips only on a mark
+    /// picked alone, and the marquee while one is drawn.
     private func drawSelectionChrome(_ cg: CGContext) {
-        guard let selectedID = model.selectedID,
-              let selected = model.annotations.first(where: { $0.id == selectedID })
-        else { return }
         let scale = model.scale
-        cg.setStrokeColor(CGColor(srgbRed: 0.04, green: 0.52, blue: 1, alpha: 0.9))
-        cg.setLineWidth(1.5 * scale)
-        cg.setLineDash(phase: 0, lengths: [4 * scale, 3 * scale])
-        if selected.points.count >= 2, selected.tool != .freehand {
-            for point in selected.points.prefix(2) {
-                cg.setFillColor(CGColor(gray: 1, alpha: 1))
-                let handle = CGRect(x: point.x - 4 * scale, y: point.y - 4 * scale,
-                                    width: 8 * scale, height: 8 * scale)
-                cg.fillEllipse(in: handle)
-                cg.strokeEllipse(in: handle)
-            }
-            return
+        let accent = CGColor(srgbRed: 0.04, green: 0.52, blue: 1, alpha: 0.9)
+        if let marquee = model.marqueeRect {
+            cg.saveGState()
+            cg.setFillColor(CGColor(srgbRed: 0.04, green: 0.52, blue: 1, alpha: 0.12))
+            cg.fill(marquee)
+            cg.setStrokeColor(accent)
+            cg.setLineWidth(1 * scale)
+            cg.setLineDash(phase: 0, lengths: [4 * scale, 3 * scale])
+            cg.stroke(marquee)
+            cg.restoreGState()
         }
-        let box = selected.tool == .counter
-            ? counterBox(selected)
-            : selected.rect.insetBy(dx: -3 * scale, dy: -3 * scale)
-        cg.stroke(box)
-        cg.setLineDash(phase: 0, lengths: [])
-        if selected.tool.resizesWithHandles {
-            for handle in ScreenshotSupport.Handle.allCases {
-                let position = handle.position(in: selected.rect)
-                let dot = CGRect(x: position.x - 3.5 * scale, y: position.y - 3.5 * scale,
-                                 width: 7 * scale, height: 7 * scale)
-                cg.setFillColor(CGColor(gray: 1, alpha: 1))
-                cg.fillEllipse(in: dot)
-                cg.strokeEllipse(in: dot)
+        let picked = model.annotations.filter { model.selectedIDs.contains($0.id) }
+        let alone = picked.count == 1
+        for selected in picked {
+            cg.saveGState()
+            cg.setStrokeColor(accent)
+            cg.setLineWidth(1.5 * scale)
+            cg.setLineDash(phase: 0, lengths: [4 * scale, 3 * scale])
+            defer { cg.restoreGState() }
+            if selected.points.count >= 2, selected.tool != .freehand {
+                if alone {
+                    for point in selected.points.prefix(2) {
+                        cg.setFillColor(CGColor(gray: 1, alpha: 1))
+                        let handle = CGRect(x: point.x - 4 * scale, y: point.y - 4 * scale,
+                                            width: 8 * scale, height: 8 * scale)
+                        cg.fillEllipse(in: handle)
+                        cg.strokeEllipse(in: handle)
+                    }
+                } else {
+                    cg.stroke(selected.bounds.insetBy(dx: -4 * scale, dy: -4 * scale))
+                }
+                continue
+            }
+            let box = selected.tool == .counter
+                ? counterBox(selected)
+                : (selected.tool == .freehand ? selected.bounds : selected.rect)
+                    .insetBy(dx: -3 * scale, dy: -3 * scale)
+            cg.stroke(box)
+            cg.setLineDash(phase: 0, lengths: [])
+            if alone, selected.tool.resizesWithHandles {
+                for handle in ScreenshotSupport.Handle.allCases {
+                    let position = handle.position(in: selected.rect)
+                    let dot = CGRect(x: position.x - 3.5 * scale, y: position.y - 3.5 * scale,
+                                     width: 7 * scale, height: 7 * scale)
+                    cg.setFillColor(CGColor(gray: 1, alpha: 1))
+                    cg.fillEllipse(in: dot)
+                    cg.strokeEllipse(in: dot)
+                }
             }
         }
     }
@@ -632,38 +718,45 @@ struct ScreenshotEditorView: View {
 
     // MARK: - Inline text editing
 
+    /// The caption being typed, over where it will draw. Return starts a
+    /// new line; Escape or a click anywhere off it finishes it. The box
+    /// grows with every line typed.
     @ViewBuilder
     private func textEditorOverlay(zoom: CGFloat) -> some View {
         if let editingID = model.editingTextID,
            let annotation = model.annotations.first(where: { $0.id == editingID }) {
-            let fontSize = max(11, ScreenshotRenderer.fontSize(for: annotation.textSize,
-                                                               scale: model.scale) * zoom)
+            let font = NSFont.systemFont(
+                ofSize: max(11, ScreenshotRenderer.fontSize(for: annotation.textSize, scale: model.scale) * zoom),
+                weight: .semibold)
+            let measured = ScreenshotRenderer.measuredText(
+                model.editingText.isEmpty ? strings.textPlaceholder : model.editingText, font: font)
+            let inset = ScreenshotRenderer.textInset(annotation.textStyle, textSize: annotation.textSize,
+                                                     scale: model.scale)
             let pad = model.backdropPaddingPixels
-            TextField(strings.textPlaceholder, text: $model.editingText)
-                .textFieldStyle(.plain)
-                .font(.system(size: fontSize, weight: .semibold))
-                .foregroundStyle(Color(nsColor: ScreenshotRenderer.nsColor(annotation.color)))
-                .focused($textFieldFocused)
-                .frame(minWidth: 130)
+            let pill = annotation.textStyle == .pill
+            let textColor = switch annotation.textStyle {
+            case .plain: ScreenshotRenderer.nsColor(annotation.color)
+            case .pill: ScreenshotRenderer.pillTextColor(on: annotation.color)
+            case .outline: NSColor.white
+            }
+            ScreenshotInlineTextEditor(text: $model.editingText,
+                                       font: font,
+                                       color: textColor,
+                                       placeholder: strings.textPlaceholder,
+                                       onFinish: { model.commitText(editingID) })
+                .id(editingID)
+                .frame(width: max(124, ceil(measured.width) + 8), height: ceil(measured.height) + 2)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
-                .background(.black.opacity(0.35),
+                .background(pill ? Color(nsColor: ScreenshotRenderer.nsColor(annotation.color))
+                                 : Color.black.opacity(0.35),
                             in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 1)
                 )
-                .offset(x: (annotation.rect.minX + pad) * zoom - 6,
-                        y: (annotation.rect.minY + pad) * zoom - 3)
-                .onAppear {
-                    DispatchQueue.main.async { textFieldFocused = true }
-                }
-                .onSubmit {
-                    model.commitText(editingID)
-                }
-                .onExitCommand {
-                    model.commitText(editingID)
-                }
+                .offset(x: (annotation.rect.minX + 2 + inset.width + pad) * zoom - 6,
+                        y: (annotation.rect.minY + inset.height + pad) * zoom - 3)
         }
     }
 
@@ -676,7 +769,7 @@ struct ScreenshotEditorView: View {
     // MARK: - Tool rail
 
     private var orderedTools: [ScreenshotSupport.Tool] {
-        ScreenshotSupport.Tool.ordered(from: toolOrderRaw)
+        ScreenshotSupport.Tool.railTools(orderRaw: toolOrderRaw, hiddenRaw: hiddenToolsRaw)
     }
 
     private var toolRail: some View {
@@ -737,7 +830,7 @@ struct ScreenshotEditorView: View {
         let isHovered = hoveredTool == tool
         let shortcutLabel = ScreenshotSupport.Tool.shortcutLabel(
             for: tool, orderRaw: toolOrderRaw, bindingsRaw: bindingsRaw, enabled: toolShortcutsEnabled,
-            capsLockOn: keyboard.capsLockOn)
+            capsLockOn: keyboard.capsLockOn, hiddenRaw: hiddenToolsRaw)
         return Button {
             selectTool(tool)
         } label: {
@@ -988,19 +1081,21 @@ struct ScreenshotEditorView: View {
 
     // MARK: - Bottom row
 
+    /// What the style bar is for: a picked mark's kind, whichever tool is
+    /// active, so a mark touched with a drawing tool shows its own controls;
+    /// the active tool while nothing is picked.
+    private var styleTool: ScreenshotSupport.Tool {
+        guard let selectedID = model.selectedID,
+              let selected = model.annotations.first(where: { $0.id == selectedID })
+        else { return model.tool }
+        return selected.tool
+    }
+
     private var showsColorControls: Bool {
-        switch model.tool {
+        switch styleTool {
         case .arrow, .line, .rect, .ellipse, .freehand, .highlight, .text, .counter, .redact:
             return true
-        case .select:
-            guard let selectedID = model.selectedID,
-                  let selected = model.annotations.first(where: { $0.id == selectedID })
-            else { return false }
-            return selected.tool != .sticker
-                && selected.tool != .image
-                && selected.tool != .pixelate
-                && selected.tool != .spotlight
-        case .sticker, .pixelate, .crop, .spotlight, .image, .expandCanvas:
+        case .select, .sticker, .pixelate, .crop, .spotlight, .image, .expandCanvas, .marquee:
             return false
         }
     }
@@ -1008,40 +1103,20 @@ struct ScreenshotEditorView: View {
     /// A picked region keeps the dim control, so its strength changes
     /// without going back to the tool.
     private var showsSpotlightControls: Bool {
-        if model.tool == .spotlight { return true }
-        guard model.tool == .select,
-              let selectedID = model.selectedID,
-              let selected = model.annotations.first(where: { $0.id == selectedID })
-        else { return false }
-        return selected.tool == .spotlight
+        styleTool == .spotlight
     }
 
     private var showsBlurControls: Bool {
-        if model.tool == .pixelate { return true }
-        guard model.tool == .select,
-              let selectedID = model.selectedID,
-              let selected = model.annotations.first(where: { $0.id == selectedID })
-        else { return false }
-        return selected.tool == .pixelate
+        styleTool == .pixelate
     }
 
     /// Text takes a point size where shapes take a thickness.
     private var showsTextSizeControls: Bool {
-        if model.tool == .text { return true }
-        guard model.tool == .select,
-              let selectedID = model.selectedID,
-              let selected = model.annotations.first(where: { $0.id == selectedID })
-        else { return false }
-        return selected.tool == .text
+        styleTool == .text
     }
 
     private var showsArrowStyleControls: Bool {
-        if model.tool == .arrow { return true }
-        guard model.tool == .select,
-              let selectedID = model.selectedID,
-              let selected = model.annotations.first(where: { $0.id == selectedID })
-        else { return false }
-        return selected.tool == .arrow
+        styleTool == .arrow
     }
 
     /// Depth only means something when there is another shape to pass. The
@@ -1055,7 +1130,7 @@ struct ScreenshotEditorView: View {
     /// Each direction dims on its own once the shape reaches that end, so the
     /// buttons never offer a move that would do nothing.
     private func canMoveSelected(_ move: ScreenshotSupport.LayerMove) -> Bool {
-        guard let selectedID = model.selectedID else { return false }
+        guard let selectedID = model.selectedID, model.selectedIDs.count == 1 else { return false }
         return ScreenshotSupport.canReorder(model.annotations, moving: selectedID, move)
     }
 
@@ -1076,12 +1151,7 @@ struct ScreenshotEditorView: View {
     }
 
     private var showsStickerControls: Bool {
-        if model.tool == .sticker { return true }
-        guard model.tool == .select,
-              let selectedID = model.selectedID,
-              let selected = model.annotations.first(where: { $0.id == selectedID })
-        else { return false }
-        return selected.tool == .sticker
+        styleTool == .sticker
     }
 
     private var bottomRow: some View {
@@ -1112,9 +1182,44 @@ struct ScreenshotEditorView: View {
             expansionControls
         } else if model.tool == .crop, model.cropDraft != nil {
             cropBar
+        } else if model.tool == .marquee, model.selectedID == nil {
+            pixelSelectionBar
         } else {
             styleBar
         }
+    }
+
+    /// The selection tool's commands, Preview's Tools menu items for a
+    /// selection, with the selection's size beside them.
+    private var pixelSelectionBar: some View {
+        let box = model.pixelSelection?.boundingBox
+        return HStack(spacing: 12) {
+            Button {
+                model.cropToPixelSelection()
+            } label: {
+                Label(strings.cropToSelection, systemImage: "crop")
+            }
+            .disabled(box == nil)
+            .screenshotSafeHelp(strings.cropToSelection + "  (⌘K)")
+            Button {
+                model.invertPixelSelection()
+            } label: {
+                Label(strings.invertSelection, systemImage: "square.dashed.inset.filled")
+            }
+            .screenshotSafeHelp(strings.invertSelection + "  (⇧⌘I)")
+            if let box {
+                Text("\(Int(box.width)) × \(Int(box.height)) px")
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .buttonStyle(.borderless)
+        .font(.system(size: 12, weight: .medium))
+        .labelStyle(.titleAndIcon)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.regularMaterial, in: Capsule(style: .continuous))
+        .shadow(color: .black.opacity(0.16), radius: 12, y: 3)
     }
 
     @State private var expansionFillChoice = 0
@@ -1190,6 +1295,7 @@ struct ScreenshotEditorView: View {
                 Divider().frame(height: 16)
                 if showsTextSizeControls {
                     textSizeControl
+                    textStyleMenu
                 } else {
                     HStack(spacing: 3) {
                         ForEach(ScreenshotSupport.StrokeID.allCases, id: \.self) { stroke in
@@ -1386,6 +1492,29 @@ struct ScreenshotEditorView: View {
         .accessibilityLabel(strings.fontSizeLabel)
     }
 
+    /// Plain letters, a block behind them or an outline around them.
+    private var textStyleMenu: some View {
+        Menu {
+            Picker(strings.textStyleLabel, selection: $model.textStyle) {
+                ForEach(ScreenshotSupport.TextStyleID.allCases, id: \.self) { style in
+                    Text(strings.textStyleTitle(style)).tag(style)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Text(strings.textStyleTitle(model.textStyle))
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+                .frame(height: 24)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .screenshotSafeHelp(strings.textStyleLabel)
+        .accessibilityLabel(strings.textStyleLabel)
+    }
+
     /// Pixelate, blur or erase, picked the way an arrow style is.
     private var blurStyleMenu: some View {
         Menu {
@@ -1485,7 +1614,7 @@ struct ScreenshotEditorView: View {
             Image(systemName: "sun.max.fill")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
-            Slider(value: spotlightDimValue, in: 0...1)
+            Slider(value: spotlightDimValue, in: 0...1, onEditingChanged: model.sliderEditingChanged)
                 .controlSize(.mini)
                 .frame(width: 84)
             Image(systemName: "moon.fill")
@@ -1827,6 +1956,39 @@ private struct ScreenshotEditorSharedLinkView: View {
     }
 }
 
+/// A pixel selection's edge as Preview draws it: black dashes over white
+/// that crawl along the edge, one point wide at any zoom. They hold still
+/// when Reduce Motion is on.
+private struct ScreenshotMarchingAnts: View {
+    let outline: [ScreenshotPixelSelection.Segment]
+    /// The capture's offset inside the canvas, in image pixels.
+    let inset: CGFloat
+    let zoom: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 15, paused: reduceMotion)) { timeline in
+            Canvas { context, _ in
+                var path = Path()
+                for segment in outline {
+                    path.move(to: viewPoint(segment.start))
+                    path.addLine(to: viewPoint(segment.end))
+                }
+                let phase = reduceMotion ? 0
+                    : CGFloat((timeline.date.timeIntervalSinceReferenceDate * 12)
+                        .truncatingRemainder(dividingBy: 8))
+                context.stroke(path, with: .color(.white), lineWidth: 1)
+                context.stroke(path, with: .color(.black),
+                               style: StrokeStyle(lineWidth: 1, dash: [4, 4], dashPhase: -phase))
+            }
+        }
+    }
+
+    private func viewPoint(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: (point.x + inset) * zoom, y: (point.y + inset) * zoom)
+    }
+}
+
 extension ScreenshotSupport.Tool {
     var screenshotSymbolName: String {
         switch self {
@@ -1846,6 +2008,7 @@ extension ScreenshotSupport.Tool {
         case .spotlight: return "viewfinder"
         case .image: return "photo"
         case .expandCanvas: return "arrow.up.left.and.arrow.down.right"
+        case .marquee: return "rectangle.dashed"
         }
     }
 
@@ -1867,6 +2030,7 @@ extension ScreenshotSupport.Tool {
         case .spotlight: return strings.toolSpotlight
         case .image: return strings.pastedImage
         case .expandCanvas: return strings.toolExpandCanvas
+        case .marquee: return strings.toolMarquee
         }
     }
 }
@@ -1932,6 +2096,90 @@ private enum ScreenshotArrowStyleSamples {
                                            annotationShadowsEnabled: false)
         image.addRepresentation(bitmap)
         return image
+    }
+}
+
+/// A caption field that takes several lines: Return types a new line, and
+/// Escape hands the caption back like a click off it. Unlike a text field
+/// it never wraps; each line is as long as what is typed on it.
+private struct ScreenshotInlineTextEditor: NSViewRepresentable {
+    @Binding var text: String
+    let font: NSFont
+    let color: NSColor
+    let placeholder: String
+    let onFinish: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> InlineTextView {
+        let view = InlineTextView()
+        view.isRichText = false
+        view.importsGraphics = false
+        view.allowsUndo = true
+        view.drawsBackground = false
+        view.isAutomaticQuoteSubstitutionEnabled = false
+        view.isAutomaticDashSubstitutionEnabled = false
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.widthTracksTextView = false
+        view.textContainer?.containerSize = CGSize(width: CGFloat.greatestFiniteMagnitude,
+                                                   height: CGFloat.greatestFiniteMagnitude)
+        view.isHorizontallyResizable = false
+        view.isVerticallyResizable = false
+        view.string = text
+        view.delegate = context.coordinator
+        apply(to: view)
+        // Typing starts at once, in a new caption or one picked to edit.
+        DispatchQueue.main.async {
+            view.window?.makeFirstResponder(view)
+            view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
+        }
+        return view
+    }
+
+    func updateNSView(_ view: InlineTextView, context: Context) {
+        context.coordinator.parent = self
+        if view.string != text { view.string = text }
+        apply(to: view)
+    }
+
+    private func apply(to view: InlineTextView) {
+        view.font = font
+        view.textColor = color
+        view.insertionPointColor = color
+        view.typingAttributes = [.font: font, .foregroundColor: color]
+        view.placeholder = placeholder
+        view.needsDisplay = true
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: ScreenshotInlineTextEditor
+        init(_ parent: ScreenshotInlineTextEditor) { self.parent = parent }
+
+        func textDidChange(_ notification: Notification) {
+            guard let view = notification.object as? NSTextView else { return }
+            parent.text = view.string
+        }
+
+        func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+            parent.onFinish()
+            return true
+        }
+    }
+
+    /// Draws the placeholder while nothing is typed.
+    final class InlineTextView: NSTextView {
+        var placeholder = ""
+
+        override func draw(_ dirtyRect: NSRect) {
+            super.draw(dirtyRect)
+            guard string.isEmpty, let font else { return }
+            (placeholder as NSString).draw(at: .zero, withAttributes: [
+                .font: font,
+                .foregroundColor: (textColor ?? .white).withAlphaComponent(0.4),
+            ])
+        }
     }
 }
 
