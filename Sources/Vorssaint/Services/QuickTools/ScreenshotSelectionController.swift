@@ -303,8 +303,10 @@ final class ScreenshotSelectionController {
 
     /// Shows the timer's countdown with the surface already gone. False when
     /// the session ended meanwhile (Escape, or the shortcut pressed again).
-    /// Clicking the countdown cancels the session.
-    private func countDown(_ seconds: Int) async -> Bool {
+    /// Clicking the countdown cancels the session. Main-actor isolated: an
+    /// unisolated async method runs on the cooperative pool even when a
+    /// main-actor task awaits it, and the countdown panel is AppKit.
+    @MainActor private func countDown(_ seconds: Int) async -> Bool {
         defer { QuickToolHUD.endCountdown(for: .screenshot) }
         for remaining in stride(from: seconds, to: 0, by: -1) {
             guard !finished else { return false }

@@ -2926,6 +2926,14 @@ def main():
           + declaration(hud, "private final class FirstMouseHostingView:")
           + "}\n")
 
+    # The real timer loop, at a millisecond a tick, isolated as in the app.
+    timer = declaration(selection, "    @MainActor private func countDown(")
+    if timer.count("1_000_000_000") != 1:
+        raise ValueError("Expected one one-second countdown tick")
+    write("ScreenshotTimerIsolation.swift", "import AppKit\nextension ScreenshotTimerIsolationTests {\n"
+          + timer.replace("private func", "func", 1).replace("1_000_000_000", "1_000_000")
+          + "}\n")
+
     def countdown_method(path, prefix):
         return (declaration(path, prefix)
                 .replace("UserDefaults.standard", "ScreenshotCountdownTests.defaults")

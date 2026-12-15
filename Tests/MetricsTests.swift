@@ -197,6 +197,7 @@ struct MetricsTests {
             ("capture", {
                 ScreenshotSelectionRefreshContract.run(suite)
                 ScreenshotCountdownTests.run(suite)
+                ScreenshotTimerIsolationTests.run(suite)
             }),
             ("keyboard", {
                 KeyboardFeatureTests.run(suite)

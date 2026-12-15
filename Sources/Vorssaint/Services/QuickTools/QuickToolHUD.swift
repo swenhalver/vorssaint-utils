@@ -110,6 +110,11 @@ enum QuickToolHUD {
     /// A delayed screenshot can overlap a video start. Each keeps its own
     /// button and position until it ends, even when the other one goes away.
     static func showCountdown(_ value: Int, for tool: ScreenCaptureTool, onCancel: @escaping () -> Void) {
+        // AppKit raises when a window is made off the main thread.
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { showCountdown(value, for: tool, onCancel: onCancel) }
+            return
+        }
         if let countdown = countdowns[tool] {
             countdown.update(value)
             return
@@ -121,6 +126,10 @@ enum QuickToolHUD {
     }
 
     static func endCountdown(for tool: ScreenCaptureTool) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { endCountdown(for: tool) }
+            return
+        }
         countdowns.removeValue(forKey: tool)?.dismiss()
     }
 
