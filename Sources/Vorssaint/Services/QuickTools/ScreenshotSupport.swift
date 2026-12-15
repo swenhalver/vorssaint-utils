@@ -271,10 +271,25 @@ enum CaptureToolbarMode: String, CaseIterable {
             + (available.contains(.scrolling) ? [CaptureToolbarMode.captureScrolling] : [])
         let record = available.contains(.recording)
             ? [CaptureToolbarMode.recordScreen, .recordPortion] : []
-        // Text and QR are one-click buttons beside Markup, not modes to
-        // switch to. The color picker has no button: its own shortcut opens
-        // the toolbar in color mode, where no mode button is lit.
+        // Text is a one-click button beside Markup and QR an action in the
+        // Options menu, not modes to switch to. The color picker has no
+        // button: its own shortcut opens the toolbar in color mode, where no
+        // mode button is lit.
         return [capture, record].filter { !$0.isEmpty }
+    }
+
+    /// The one-click tools the toolbar row shows between Options and Markup.
+    /// QR is not one of them: it sits in the Options menu instead.
+    static func oneClickButtons(in mode: CaptureToolbarMode,
+                                available: [ScreenCaptureTool]) -> [CaptureToolbarMode] {
+        mode.offersMarkup && available.contains(.text) ? [.text] : []
+    }
+
+    /// The one-click tools the Options menu lists above its choices, offered
+    /// where the QR button used to be.
+    static func optionsMenuActions(in mode: CaptureToolbarMode,
+                                   available: [ScreenCaptureTool]) -> [CaptureToolbarMode] {
+        mode.offersMarkup && available.contains(.qr) ? [.qr] : []
     }
 
     /// Markup photographs the area, so it is offered wherever an area,

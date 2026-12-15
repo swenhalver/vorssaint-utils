@@ -111,8 +111,22 @@ enum CaptureToolbarTests {
         suite.expect(CaptureToolbarMode.groups(available: ScreenCaptureTool.allCases)
                         == [[.captureScreen, .captureWindow, .capturePortion, .captureScrolling],
                             [.recordScreen, .recordPortion]],
-                     "the toolbar lists capture with scrolling, then record; text and QR are buttons "
-                        + "beside Markup and the color picker has no button")
+                     "the toolbar lists capture with scrolling, then record; text is a button beside "
+                        + "Markup, QR sits in Options and the color picker has no button")
+        let everything = ScreenCaptureTool.allCases
+        suite.expect(CaptureToolbarMode.allCases.filter(\.offersMarkup).allSatisfy {
+            CaptureToolbarMode.oneClickButtons(in: $0, available: everything) == [.text]
+                && CaptureToolbarMode.optionsMenuActions(in: $0, available: everything) == [.qr]
+        }, "QR is in the Options menu and not in the toolbar row, which keeps only Text")
+        suite.expect(CaptureToolbarMode.optionsMenuActions(in: .capturePortion,
+                                                           available: everything.filter { $0 != .qr }).isEmpty
+                     && CaptureToolbarMode.optionsMenuActions(in: .captureScrolling, available: everything).isEmpty
+                     && CaptureToolbarMode.optionsMenuActions(in: .color, available: everything).isEmpty,
+                     "the Options menu offers QR only where the QR button was offered")
+        suite.expect(CaptureToolbarMode.oneClickButtons(in: .captureScrolling, available: everything).isEmpty
+                     && CaptureToolbarMode.oneClickButtons(in: .capturePortion,
+                                                           available: everything.filter { $0 != .text }).isEmpty,
+                     "the text button follows the same rule as before")
         suite.expect(CaptureToolbarMode.groups(available: [.color]).isEmpty,
                      "the color picker alone leaves no mode buttons, so no stray separator")
         suite.expect(CaptureToolbarMode.groups(available: [.recording])

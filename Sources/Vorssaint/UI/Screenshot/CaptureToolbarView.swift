@@ -6,8 +6,9 @@ import SwiftUI
 
 /// The capture toolbar, laid out like the one macOS opens with
 /// Command-Shift-5: close, the three capture modes and scrolling capture,
-/// the two record modes, then Options, the one-click text and QR buttons,
-/// Markup and the button that takes the shot. The color picker has no button;
+/// the two record modes, then Options (which also holds the one-click QR
+/// scan), the one-click text button, Markup and the button that takes the
+/// shot. The color picker has no button;
 /// opened by its shortcut, the bar shows only the modes to switch to.
 /// Dragging its background moves it; the overlay keeps it on the display and
 /// remembers where it was left.
@@ -48,20 +49,14 @@ struct CaptureToolbarView: View {
             if options.selectedTool.offersOptions {
                 optionsButton
             }
-            if options.mode.offersMarkup, options.availableTools.contains(.text) {
+            if CaptureToolbarMode.oneClickButtons(in: options.mode, available: options.availableTools)
+                .contains(.text) {
                 // One click: the area, window or screen as copied text. Lit
                 // while a text shortcut opened the toolbar in that mode.
+                // QR's one click lives in the Options menu.
                 iconButton(id: "text", symbol: CaptureToolbarMode.text.systemImageName,
                            help: title(of: .text), selected: options.mode == .text, tint: .primary) {
                     options.onToolbarAction?(.text)
-                }
-            }
-            if options.mode.offersMarkup, options.availableTools.contains(.qr) {
-                // One click: scan the area, window or screen for QR codes.
-                // Lit while the QR shortcut opened the toolbar in that mode.
-                iconButton(id: "qr", symbol: CaptureToolbarMode.qr.systemImageName,
-                           help: title(of: .qr), selected: options.mode == .qr, tint: .primary) {
-                    options.onToolbarAction?(.qr)
                 }
             }
             if options.mode.offersMarkup, options.availableTools.contains(.screenshot) {
@@ -285,6 +280,16 @@ struct CaptureOptionsCard: View {
     }
 
     @ViewBuilder private var optionsSections: some View {
+            ForEach(CaptureToolbarMode.optionsMenuActions(in: options.mode, available: options.availableTools),
+                    id: \.self) { mode in
+                // One click, as the toolbar's QR button was: the menu closes
+                // and the area, window or screen is scanned for QR codes.
+                row(id: "action-\(mode.rawValue)", title: mode.tool.settingsTitle(l10n.s, language: l10n.language),
+                    checked: options.mode == mode, symbol: mode.systemImageName) {
+                    options.showsOptions = false
+                    options.onToolbarAction?(.qr)
+                }
+            }
             if tool == .screenshot || tool == .scrolling || tool == .recording {
                 section(recorderStrings.folderLabel) {
                     row(id: "folder-clipboard-only", title: strings.clipboardOnlyChoice, checked: clipboardOnly) {
