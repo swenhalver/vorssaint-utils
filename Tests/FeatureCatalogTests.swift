@@ -429,6 +429,14 @@ enum FeatureCatalogTests {
         }
         MusicLaunchBlockerContract.run(suite)
 
+        // The switch promises to stop Music opening on its own, and every
+        // caption names the headphone and AirPods commands it blocks too.
+        for language in AppLanguage.allCases {
+            let strings = Strings.localized(language)
+            suite.expect(!strings.musicBlockTitle.isEmpty && strings.musicBlockCaption.contains("AirPod"),
+                         "the music blocker's caption names AirPods among the blocked launches (\(language.rawValue))")
+        }
+
         // MARK: Features hub catalog
 
         suite.expect(AppFeature.allCases.count == 81, "feature catalog has 81 features")
@@ -2157,11 +2165,13 @@ enum FeatureCatalogTests {
             let strings: Strings = {
                 switch language {
                 case .enUS: return .enUS
+                case .nl: return .nl
                 case .ptBR: return .ptBR
                 case .tr: return .tr
                 case .ru: return .ru
                 case .es: return .es
                 case .sk: return .sk
+                case .cs: return .cs
                 case .de: return .de
                 case .fr: return .fr
                 case .it: return .it
@@ -2171,6 +2181,7 @@ enum FeatureCatalogTests {
                 case .zhHans: return .zhHans
                 case .zhTW: return .zhTW
                 case .zhHK: return .zhHK
+                case .ca: return .ca
                 }
             }()
             suite.expect(!strings.obPurposeTitle.isEmpty && !strings.obPurposeBody.isEmpty

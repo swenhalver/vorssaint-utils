@@ -51,6 +51,9 @@ extension FeatureStrings {
         case .zhTW: return .zhTW
         case .zhHK: return .zhHK
         case .uk: return .uk
+        case .nl: return .nl
+        case .ca: return .ca
+        case .cs: return .cs
         }
     }
 }
@@ -81,6 +84,87 @@ extension CaptureToolbarStrings {
         rememberSelectionToggle: "Remember last selection",
         showInFinder: "Show in Finder",
         stopHint: "Stop a recording from the menu bar or with ⌃⌘⎋."
+    )
+
+    static let nl = CaptureToolbarStrings(
+        optionsButton: "Opties",
+        captureButton: "Vastleggen",
+        recordButton: "Opnemen",
+        closeButton: "Sluit",
+        captureScreen: "Leg volledig scherm vast",
+        captureWindow: "Leg geselecteerd venster vast",
+        capturePortion: "Leg geselecteerd gedeelte vast",
+        recordScreen: "Neem volledig scherm op",
+        recordPortion: "Neem geselecteerd gedeelte op",
+        markupButton: "Markeer schermafbeelding",
+        timerLabel: "Timer",
+        timerNone: "Geen",
+        copyToClipboardToggle: "Kopieer naar klembord",
+        clipboardOnlyChoice: "Alleen klembord",
+        addLocationButton: "Voeg locatie toe",
+        removeLocationButton: "Verwijder locatie",
+        copyToClipboardCaption: "Elke schermafbeelding en opname wordt bewaard en ook als bestand op het klembord gezet, klaar om in elke app te plakken.",
+        floatingThumbnailToggle: "Toon zwevende miniatuur",
+        floatingThumbnailCaption: "Na het stoppen wacht de opname een paar seconden in een hoek. Klik erop om in te korten en te bewerken, sleep hem naar een app of laat hem vanzelf bewaren.",
+        showClicksToggle: "Toon muisklikken",
+        showClicksCaption: "Een opname die zonder de editor wordt bewaard, markeert elke klik met een ring.",
+        rememberSelectionToggle: "Onthoud laatste selectie",
+        showInFinder: "Toon in Finder",
+        stopHint: "Stop een opname via de menubalk of met ⌃⌘⎋."
+    )
+
+    static let ca = CaptureToolbarStrings(
+        optionsButton: "Opcions",
+        captureButton: "Captura",
+        recordButton: "Grava",
+        closeButton: "Tanca",
+        captureScreen: "Captura tota la pantalla",
+        captureWindow: "Captura la finestra seleccionada",
+        capturePortion: "Captura la part seleccionada",
+        recordScreen: "Grava tota la pantalla",
+        recordPortion: "Grava la part seleccionada",
+        markupButton: "Marca la captura",
+        timerLabel: "Temporitzador",
+        timerNone: "Cap",
+        copyToClipboardToggle: "Copia al porta-retalls",
+        clipboardOnlyChoice: "Només porta-retalls",
+        addLocationButton: "Afegeix una ubicació",
+        removeLocationButton: "Elimina la ubicació",
+        copyToClipboardCaption: "Cada captura i gravació es desa i també es posa al porta-retalls com a fitxer, a punt per enganxar-la a qualsevol app.",
+        floatingThumbnailToggle: "Mostra la miniatura flotant",
+        floatingThumbnailCaption: "Quan aturis la gravació, espera uns segons en una cantonada. Fes-hi clic per retallar-la i editar-la, arrossega-la a una app o deixa que es desi tota sola.",
+        showClicksToggle: "Mostra els clics del ratolí",
+        showClicksCaption: "Una gravació desada sense l’editor marca cada clic amb un anell.",
+        rememberSelectionToggle: "Recorda l’última selecció",
+        showInFinder: "Mostra al Finder",
+        stopHint: "Atura una gravació des de la barra de menús o amb ⌃⌘⎋."
+    )
+
+    static let cs = CaptureToolbarStrings(
+        optionsButton: "Volby",
+        captureButton: "Pořídit",
+        recordButton: "Nahrát",
+        closeButton: "Zavřít",
+        captureScreen: "Pořídit celou obrazovku",
+        captureWindow: "Pořídit vybrané okno",
+        capturePortion: "Pořídit vybranou část",
+        recordScreen: "Nahrát celou obrazovku",
+        recordPortion: "Nahrát vybranou část",
+        markupButton: "Označit snímek",
+        timerLabel: "Časovač",
+        timerNone: "Žádný",
+        copyToClipboardToggle: "Kopírovat do schránky",
+        clipboardOnlyChoice: "Jen schránka",
+        addLocationButton: "Přidat umístění",
+        removeLocationButton: "Odstranit umístění",
+        copyToClipboardCaption: "Každý snímek obrazovky a záznam se uloží a navíc vloží do schránky jako soubor, připravený k vložení do libovolné aplikace.",
+        floatingThumbnailToggle: "Zobrazit plovoucí miniaturu",
+        floatingThumbnailCaption: "Po zastavení záznam na několik sekund počká v rohu. Kliknutím ho oříznete a upravíte, přetáhnete do aplikace, nebo ho nechte uložit samotný.",
+        showClicksToggle: "Zobrazit kliknutí myši",
+        showClicksCaption: "Záznam uložený bez editoru označí každé kliknutí kroužkem.",
+        rememberSelectionToggle: "Pamatovat si poslední výběr",
+        showInFinder: "Zobrazit ve Finderu",
+        stopHint: "Záznam zastavíte z řádku nabídek nebo zkratkou ⌃⌘⎋."
     )
 
     static let ptBR = CaptureToolbarStrings(

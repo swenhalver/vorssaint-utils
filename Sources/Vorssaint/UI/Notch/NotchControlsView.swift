@@ -403,7 +403,7 @@ private struct NotchBrightnessControls: View {
             NotchLevelSlider(value: Binding(get: { display.brightness }, set: {
                 // The slider shows the level it sets, so neither a reading in
                 // the row nor the system's indicator repeats it.
-                service.setBrightness($0, for: display.id, announces: false)
+                service.setBrightness($0, for: display.id, target: display.brightnessTarget, announces: false)
             }), label: FeatureStrings.notch(l10n.language).brightness, trackThickness: 8, easesChanges: true)
                 .frame(height: 24)
         } else {
@@ -583,7 +583,9 @@ struct NotchActionTile: View {
     @AppStorage(DefaultsKey.notchKeepAwakeColor) private var keepAwakeColor = ""
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 6) {
+            // The highlight follows the title's actual height. Keep the circles
+            // level across the row and leave room for a reading above the title.
+            VStack(spacing: 4) {
                 Image(systemName: symbol).font(.system(size: 17, weight: .medium))
                     .foregroundStyle(active ? accent.glyph : .white.opacity(0.85))
                     .contentTransition(.symbolEffect(.replace))
@@ -597,12 +599,12 @@ struct NotchActionTile: View {
                     .frame(height: oneLine ? nil : 28, alignment: .top)
             }
             .padding(.horizontal, oneLine ? NotchLayout.oneLineTileInset : 4)
+            .padding(.vertical, 1)
             .frame(maxWidth: .infinity)
             .frame(height: NotchLayout.shortcutHeight)
             .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: active)
-            .contentShape(RoundedRectangle(cornerRadius: 14))
         }
-        .buttonStyle(NotchButtonStyle(cornerRadius: 14))
+        .buttonStyle(NotchButtonStyle(cornerRadius: 14, hitHeight: NotchLayout.shortcutHeight))
         .accessibilityLabel(title)
         .accessibilityValue(reading ?? "")
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -629,12 +631,36 @@ struct NotchActionTile: View {
             .lineLimit(1)
             .minimumScaleFactor(0.85)
         } else {
-            Text(title).font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.white)
-                .lineLimit(oneLine ? 1 : 2).multilineTextAlignment(.center)
-                .minimumScaleFactor(Self.leastTitleScale)
-                .fixedSize(horizontal: false, vertical: true)
+            let text = Text(title).font(.system(size: 11, weight: .medium))
+            ZStack(alignment: .top) {
+                // Keep the original hover height when a long word fits on one line.
+                text.hidden()
+                ViewThatFits(in: .horizontal) {
+                    text.frame(idealWidth: titleWidth(.standard))
+                    text.fontWidth(.condensed).frame(idealWidth: titleWidth(.condensed))
+                    text.fontWidth(.compressed).frame(idealWidth: titleWidth(.compressed))
+                    text
+                }
+                // The capture row shares its width evenly across the tools.
+                .frame(minWidth: 0, maxWidth: .infinity)
+            }
+            .foregroundStyle(.white)
+            .lineLimit(oneLine ? 1 : 2).multilineTextAlignment(.center)
+            .minimumScaleFactor(Self.leastTitleScale)
+            .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    // Prefer the regular face. Condense only if it keeps whole words on
+    // two lines at the smallest permitted size, including a single long word.
+    private func titleWidth(_ width: NSFont.Width) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: 11 * Self.leastTitleScale, weight: .medium, width: width)
+        func measure(_ text: Substring) -> CGFloat {
+            (String(text) as NSString).size(withAttributes: [.font: font]).width
+        }
+        return title.indices.filter { title[$0] == " " }.map { space in
+            max(measure(title[..<space]), measure(title[title.index(after: space)...]))
+        }.min() ?? measure(title[...])
     }
 
     private func readingTitle(_ text: String) -> some View {

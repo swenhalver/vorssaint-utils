@@ -303,10 +303,12 @@ final class ScreenshotSelectionController {
 
     /// Shows the timer's countdown with the surface already gone. False when
     /// the session ended meanwhile (Escape, or the shortcut pressed again).
+    /// Clicking the countdown cancels the session.
     private func countDown(_ seconds: Int) async -> Bool {
+        defer { QuickToolHUD.endCountdown(for: .screenshot) }
         for remaining in stride(from: seconds, to: 0, by: -1) {
             guard !finished else { return false }
-            QuickToolHUD.showCountdown(remaining)
+            QuickToolHUD.showCountdown(remaining, for: .screenshot) { [weak self] in self?.cancel() }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
         return !finished
