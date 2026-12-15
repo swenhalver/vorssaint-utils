@@ -305,7 +305,7 @@ final class ScreenshotService: ObservableObject {
         let scroller = automatic ? ScreenshotAutomaticScroller(
             region: region, hideVorssaintWindows: hideWindows, protectedWindowIDs: protectedWindowIDs) : nil
         if automatic, scroller == nil {
-            QuickToolHUD.show(icon: "rectangle.stack", message: strings.captureFailed)
+            QuickToolHUD.show(icon: ScreenCaptureTool.scrolling.systemImageName, message: strings.captureFailed)
             return
         }
         let finishSignal = ScreenshotScrollingCapture.FinishSignal()
@@ -346,11 +346,11 @@ final class ScreenshotService: ObservableObject {
                 self.route(capture)
             case .partial(let capture):
                 self.route(capture)
-                QuickToolHUD.show(icon: "rectangle.stack",
+                QuickToolHUD.show(icon: ScreenCaptureTool.scrolling.systemImageName,
                                   message: self.strings.scrollingCapturePartialHUD)
             case .limited(let capture):
                 self.route(capture)
-                QuickToolHUD.show(icon: "rectangle.stack",
+                QuickToolHUD.show(icon: ScreenCaptureTool.scrolling.systemImageName,
                                   message: self.strings.scrollingCaptureTooLongHUD)
             case .cancelled:
                 QuickToolHUD.show(icon: "xmark", message: L10n.shared.s.mediaCancelled)

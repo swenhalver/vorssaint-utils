@@ -72,7 +72,7 @@ enum QuickToolHUD {
                             .strokeBorder(Color.primary.opacity(0.2), lineWidth: 0.5)
                     )
             } else {
-                Image(systemName: icon)
+                Image(symbol: icon, pointSize: 13, weight: .semibold)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
             }
@@ -412,7 +412,7 @@ private struct CountdownHUDView: View {
             // over another app, even on a click with no prior mouse move.
             .background(.regularMaterial, in: Rectangle())
             .overlay(alignment: .topLeading) {
-                Image(systemName: model.tool.systemImageName)
+                Image(symbol: model.tool.systemImageName, pointSize: 11, weight: .semibold)
                     .font(.system(size: 11, weight: .semibold))
                     .padding(4)
             }

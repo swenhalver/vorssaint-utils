@@ -368,7 +368,7 @@ enum CommandBarCatalog {
                 id: "action.scrollingScreenshot",
                 title: screenshot.scrollingCaptureTitle,
                 subtitle: area(.screenshot, under: screenshot.pageTitle),
-                icon: .symbol("rectangle.stack"),
+                icon: .symbol(ScreenCaptureTool.scrolling.systemImageName),
                 shortcut: roleShortcut(.screenshotScrolling),
                 trouble: Permissions.shared.screenRecording && (!autoScroll || Permissions.shared.accessibility)
                     ? nil : .needsPermission,

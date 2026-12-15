@@ -68,8 +68,11 @@ struct ScreenshotCaptureSettings: View {
                 Button {
                     ScreenCaptureService.shared.capture(initial: tool)
                 } label: {
-                    Label(tool == .scrolling ? strings.scrollingCaptureButton : strings.captureButton,
-                          systemImage: tool.systemImageName)
+                    Label {
+                        Text(tool == .scrolling ? strings.scrollingCaptureButton : strings.captureButton)
+                    } icon: {
+                        Image(symbol: tool.systemImageName, pointSize: NSFont.systemFontSize)
+                    }
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)

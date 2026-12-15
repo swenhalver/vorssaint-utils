@@ -116,7 +116,7 @@ struct CaptureToolbarView: View {
     private func iconButton(id: String, symbol: String, help: String, selected: Bool,
                             tint: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol)
+            Image(symbol: symbol, pointSize: 21)
                 .font(.system(size: 21, weight: .regular))
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(tint)

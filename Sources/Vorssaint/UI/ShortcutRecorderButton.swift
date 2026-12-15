@@ -524,7 +524,7 @@ struct ShortcutRowLabel: View {
     var body: some View {
         HStack(alignment: .top, spacing: 7) {
             if let symbolName {
-                Image(systemName: symbolName)
+                Image(symbol: symbolName, pointSize: NSFont.systemFontSize)
                     .foregroundStyle(Color.accentColor)
                     .frame(width: 18)
             }

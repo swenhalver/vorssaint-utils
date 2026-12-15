@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Vorssaint
 
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -127,6 +128,16 @@ enum CaptureToolbarTests {
                      && CaptureToolbarMode.oneClickButtons(in: .capturePortion,
                                                            available: everything.filter { $0 != .text }).isEmpty,
                      "the text button follows the same rule as before")
+        let scrollBox = LucideScrollSymbol.path.boundingBoxOfPath
+        suite.expect(ScreenCaptureTool.scrolling.systemImageName == LucideScrollSymbol.name
+                     && CaptureToolbarMode.captureScrolling.systemImageName == LucideScrollSymbol.name
+                     && abs(scrollBox.minX - 2) < 0.01 && abs(scrollBox.maxX - 22) < 0.01
+                     && abs(scrollBox.minY - 3) < 0.01 && abs(scrollBox.maxY - 21) < 0.01,
+                     "scrolling capture wears Lucide's scroll, drawn inside its 24-point view box")
+        let toolbarScroll = LucideScrollSymbol.image(pointSize: 21)
+        suite.expect(toolbarScroll.isTemplate && toolbarScroll.size == CGSize(width: 24, height: 24)
+                     && LucideScrollSymbol.image(pointSize: 21) === toolbarScroll,
+                     "the scroll is a cached template image the size of the toolbar's other symbols")
         suite.expect(CaptureToolbarMode.groups(available: [.color]).isEmpty,
                      "the color picker alone leaves no mode buttons, so no stray separator")
         suite.expect(CaptureToolbarMode.groups(available: [.recording])

@@ -27,8 +27,11 @@ struct ScreenCaptureToolPicker: View {
     private var picker: some View {
         Picker(FeatureStrings.screenshot(language).screenCaptureTitle, selection: $selection) {
             ForEach(tools, id: \.self) { tool in
-                Label(tool.settingsTitle(strings, language: language),
-                      systemImage: tool.systemImageName)
+                Label {
+                    Text(tool.settingsTitle(strings, language: language))
+                } icon: {
+                    Image(symbol: tool.systemImageName, pointSize: NSFont.systemFontSize)
+                }
                     .tag(tool)
             }
         }

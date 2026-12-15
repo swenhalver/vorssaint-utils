@@ -3076,7 +3076,7 @@ private struct CaptureGuideView: View {
                 }
                 if offersScrollingCapture {
                     CaptureKeyHint(key: scrollingCaptureEnabled ? "S on" : "S",
-                                   icon: "rectangle.stack")
+                                   icon: ScreenCaptureTool.scrolling.systemImageName)
                 }
                 CaptureKeyHint(key: loupeEnabled ? "Z on" : "Z",
                                icon: "plus.magnifyingglass")
@@ -3174,7 +3174,7 @@ private struct UnifiedCaptureGuideContent: View {
                 }
                 if offersScrollingCapture {
                     CaptureKeyHint(key: scrollingCaptureEnabled ? "S on" : "S",
-                                   icon: "rectangle.stack")
+                                   icon: ScreenCaptureTool.scrolling.systemImageName)
                 }
                 CaptureKeyHint(key: loupeEnabled ? "Z on" : "Z",
                                icon: "plus.magnifyingglass")
@@ -3252,7 +3252,7 @@ private struct UnifiedCaptureGuideContent: View {
                         .frame(width: 19, height: 19)
                         .background(selected ? Color.accentColor : Color.primary.opacity(0.11),
                                     in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    Image(systemName: tool.systemImageName)
+                    Image(symbol: tool.systemImageName, pointSize: 13, weight: .semibold)
                         .font(.system(size: 13, weight: .semibold))
                         .symbolRenderingMode(.hierarchical)
                 }
@@ -3312,7 +3312,7 @@ private struct CaptureKeyHint: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: icon)
+            Image(symbol: icon, pointSize: 10, weight: .semibold)
                 .font(.system(size: 10, weight: .semibold))
             Text(key)
                 .font(.system(size: 10, weight: .semibold, design: .rounded))

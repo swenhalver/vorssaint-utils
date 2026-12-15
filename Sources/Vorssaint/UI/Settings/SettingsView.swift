@@ -356,7 +356,7 @@ struct SettingsView: View {
                 if !collapsedSectionIDs.contains(section.id) {
                     ForEach(section.items) { item in
                         HStack(spacing: 9) {
-                            Image(systemName: item.icon)
+                            Image(symbol: item.icon, pointSize: NSFont.systemFontSize)
                                 .foregroundStyle(selectedID == item.id
                                     ? AnyShapeStyle(.primary) : AnyShapeStyle(.tint))
                                 .frame(width: 18)
@@ -405,7 +405,9 @@ struct SettingsView: View {
         return Button {
             requestSearchItem(suggestion)
         } label: {
-            Label(group.pageItem.title, systemImage: group.pageItem.icon)
+            Label { Text(group.pageItem.title) } icon: {
+                Image(symbol: group.pageItem.icon, pointSize: NSFont.systemFontSize, weight: .semibold)
+            }
                 .fontWeight(.semibold)
                 .searchResultRowStyle(isSelected: isSelected)
         }
@@ -421,7 +423,9 @@ struct SettingsView: View {
         return Button {
             requestSearchItem(suggestion)
         } label: {
-            Label(suggestion.title, systemImage: suggestion.icon)
+            Label { Text(suggestion.title) } icon: {
+                Image(symbol: suggestion.icon, pointSize: NSFont.systemFontSize)
+            }
                 .searchResultRowStyle(isSelected: isSelected)
                 .padding(.leading, 18)
         }

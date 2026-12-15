@@ -140,7 +140,7 @@ enum ScreenCaptureTool: String, CaseIterable {
     var systemImageName: String {
         switch self {
         case .screenshot: return "camera.viewfinder"
-        case .scrolling: return "rectangle.stack"
+        case .scrolling: return CaptureSymbolName.lucideScroll
         case .recording: return "record.circle"
         case .text: return "text.viewfinder"
         case .qr: return "qrcode"
@@ -213,6 +213,13 @@ extension ScreenCaptureTool {
         case .text, .qr, .color, .scrolling: return nil
         }
     }
+}
+
+/// Symbols that SF Symbols lacks, passed around by name like SF Symbols.
+/// `Image(symbol:pointSize:weight:)` draws them.
+enum CaptureSymbolName {
+    /// Lucide's "scroll" icon (ISC license), the scrolling capture's symbol.
+    static let lucideScroll = "vorssaint.lucide.scroll"
 }
 
 /// One button of the capture toolbar, in the order the system lays them out,

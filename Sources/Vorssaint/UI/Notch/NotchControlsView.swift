@@ -586,7 +586,7 @@ struct NotchActionTile: View {
             // The highlight follows the title's actual height. Keep the circles
             // level across the row and leave room for a reading above the title.
             VStack(spacing: 4) {
-                Image(systemName: symbol).font(.system(size: 17, weight: .medium))
+                Image(symbol: symbol, pointSize: 17, weight: .medium).font(.system(size: 17, weight: .medium))
                     .foregroundStyle(active ? accent.glyph : .white.opacity(0.85))
                     .contentTransition(.symbolEffect(.replace))
                     .frame(width: 40, height: 40)

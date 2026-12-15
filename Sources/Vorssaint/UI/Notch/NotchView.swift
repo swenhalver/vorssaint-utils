@@ -110,7 +110,8 @@ struct NotchView: View {
                                          size: service.surfaceSize)
             } else if service.captureControlsCollapsed {
                 HStack(spacing: 0) {
-                    Image(systemName: options.selectedTool.systemImageName).frame(width: 28)
+                    Image(symbol: options.selectedTool.systemImageName, pointSize: 10, weight: .semibold)
+                        .frame(width: 28)
                     Color.clear.frame(width: service.geometry.cameraWidth)
                     Image(systemName: "chevron.down").frame(width: 28)
                 }
