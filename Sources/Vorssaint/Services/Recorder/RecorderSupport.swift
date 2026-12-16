@@ -750,6 +750,35 @@ enum RecorderSupport {
     /// saved on its own, the same few seconds macOS gives its own.
     static let floatingThumbnailDuration: TimeInterval = 5
 
+    /// Whether a recording is saved the moment its file exists, with its
+    /// thumbnail still in the corner, instead of when the thumbnail leaves.
+    ///
+    /// With copying on it is, the way a screenshot is saved and copied
+    /// whatever happens to it next: the file reaches the clipboard as soon as
+    /// there is a file, and nobody who stopped a recording to paste it sits
+    /// through the thumbnail's seconds first. The thumbnail then stands for a
+    /// recording already kept. With copying off nothing waits on the file, so
+    /// the thumbnail goes on deciding what becomes of it, as the system's
+    /// does. A thumbnail that has gone has handed the recording on already.
+    static func thumbnailSavesAtOnce(copiesToClipboard: Bool, thumbnailIsUp: Bool,
+                                     exported: Bool) -> Bool {
+        copiesToClipboard && thumbnailIsUp && exported
+    }
+
+    /// Whether the clipboard is promised the recording the moment Stop is
+    /// pressed, before its file exists. That is right for every recording
+    /// that will be saved and copied without another decision: one that
+    /// leaves a thumbnail, one saved straight away, and one cut short and
+    /// kept as captured. A recording that opens in the editor is not copied
+    /// until the editor is told to, and one that never started has nothing
+    /// to promise.
+    static func promisesClipboardOnStop(copiesToClipboard: Bool, recording: Bool, audioOnly: Bool,
+                                        cutShort: Bool, showsThumbnail: Bool,
+                                        opensEditor: Bool) -> Bool {
+        guard copiesToClipboard, recording, !audioOnly else { return false }
+        return cutShort || showsThumbnail || !opensEditor
+    }
+
     /// A two-finger swipe toward the screen edge sends the thumbnail away and
     /// saves at once. Small sideways drift while aiming a click must not.
     static let thumbnailSwipeDistance: CGFloat = 36

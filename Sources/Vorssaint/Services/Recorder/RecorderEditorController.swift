@@ -1491,8 +1491,12 @@ final class RecorderEditorController: NSObject, NSWindowDelegate {
         FeatureStrings.recorderShare(L10n.shared.language)
     }
 
-    init(take: RecorderTakeStore.Take) {
+    /// `alreadySaved` is for a recording that was saved as recorded before
+    /// it was opened here: its window closes without asking, as it does once
+    /// the editor has saved a file of its own.
+    init(take: RecorderTakeStore.Take, alreadySaved: Bool = false) {
         model = RecorderEditorModel(take: take)
+        exported = alreadySaved
         super.init()
     }
 

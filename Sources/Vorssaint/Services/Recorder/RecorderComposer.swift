@@ -177,14 +177,11 @@ final class RecorderComposer {
         // forward must not uncover that frame before its protected interval
         // ends. Cover both neighboring samples, including either side of cuts.
         // Exact plan times still use just their own sample.
-        let position = max(0, seconds) * Double(plan.frameRate)
-        let last = max(0, plan.positions.count - 1)
-        let lower = min(last, Int(position.rounded(.down)))
-        let upper = min(last, Int(position.rounded(.up)))
+        let samples = blurSamples(at: seconds)
         var result = content
         for (order, region) in plan.blurs.enumerated() {
             guard plan.blurCovers.indices.contains(order),
-                  (lower...upper).contains(where: {
+                  samples.contains(where: {
                       plan.blurCovers[order].indices.contains($0)
                           && plan.blurCovers[order][$0]
                   }) else { continue }
@@ -205,6 +202,84 @@ final class RecorderComposer {
             result = hidden.composited(over: result)
         }
         return result
+    }
+
+    // MARK: - Held frames
+
+    /// Everything `render` reads for one moment besides the recording's own
+    /// frame. Two moments with the same state, drawn over the same frame,
+    /// are the same picture to the last pixel.
+    struct FrameState: Equatable {
+        struct Pointer: Equatable {
+            var position: CGPoint
+            var press: Double
+            var opacity: Double
+            var shape: Int
+            var ring: Double?
+        }
+        struct Zoom: Equatable {
+            var amount: Double
+            var travel: CGPoint
+        }
+        var pointer: Pointer?
+        var zoom: Zoom?
+        var images: [Double] = []
+        var texts: [Double] = []
+        var blurs: [Bool] = []
+    }
+
+    /// Kept in step with `render`: whatever that reads from the plan for a
+    /// moment is here, and what it skips (a pointer that is hidden or faded
+    /// out, a zoom that is not on) is left out, so a pointer moving where it
+    /// is not drawn does not make a frame count as new.
+    func frameState(at seconds: Double) -> FrameState {
+        let index = frameIndex(for: seconds)
+        var state = FrameState()
+
+        let visible = plan.pointerVisible.indices.contains(index) ? plan.pointerVisible[index] : true
+        let opacity = plan.pointerOpacity.indices.contains(index) ? plan.pointerOpacity[index] : 1
+        if plan.showsPointer, visible, opacity > 0.01, index < plan.positions.count {
+            let uv = plan.positions[index]
+            if uv.x > -0.2, uv.x < 1.2, uv.y > -0.2, uv.y < 1.2 {
+                let ring = plan.showsClickRing && plan.ring.indices.contains(index) && plan.ring[index] >= 0
+                    ? plan.ring[index] : nil
+                state.pointer = .init(
+                    position: uv,
+                    press: plan.pressScale.indices.contains(index) ? plan.pressScale[index] : 1,
+                    opacity: opacity,
+                    shape: plan.pointerShapeIndex.indices.contains(index) ? plan.pointerShapeIndex[index] : 0,
+                    ring: ring)
+            }
+        }
+        if plan.zoom.indices.contains(index), plan.zoom[index] > 1.001, plan.travel.indices.contains(index) {
+            state.zoom = .init(amount: plan.zoom[index], travel: plan.travel[index])
+        }
+        func solidity(_ all: [[Double]], count: Int) -> [Double] {
+            (0..<count).map { order in
+                guard all.indices.contains(order), all[order].indices.contains(index) else { return 0 }
+                return all[order][index] > 0.01 ? all[order][index] : 0
+            }
+        }
+        state.images = solidity(plan.imageOpacity, count: plan.images.count)
+        state.texts = solidity(plan.textOpacity, count: plan.texts.count)
+        if !plan.blurs.isEmpty {
+            let covered = blurSamples(at: seconds)
+            state.blurs = plan.blurs.indices.map { order in
+                plan.blurCovers.indices.contains(order) && covered.contains {
+                    plan.blurCovers[order].indices.contains($0) && plan.blurCovers[order][$0]
+                }
+            }
+        }
+        return state
+    }
+
+    /// The plan samples on either side of a moment. Retiming can hold a
+    /// source frame between two of them, and rounding forward must not
+    /// uncover that frame before its protected interval ends.
+    private func blurSamples(at seconds: Double) -> ClosedRange<Int> {
+        let position = max(0, seconds) * Double(plan.frameRate)
+        let last = max(0, plan.positions.count - 1)
+        return min(last, Int(position.rounded(.down)))...min(last, Int(position.rounded(.up)))
     }
 
     private func frameIndex(for seconds: Double) -> Int {
@@ -344,7 +419,8 @@ final class RecorderComposer {
                                  composer: RecorderComposer?,
                                  sourceSize: CGSize,
                                  outputSize: CGSize,
-                                 playbackSpeed: Double = 1) async -> AVMutableVideoComposition? {
+                                 playbackSpeed: Double = 1,
+                                 heldFrames: RecorderHeldFrames? = nil) async -> AVMutableVideoComposition? {
         if let composer {
             // Not AVFoundation's Core Image handler: with a moving pointer it
             // compiled new GPU programs frame after frame and kept them for as
@@ -370,7 +446,8 @@ final class RecorderComposer {
                 trackID: track.trackID,
                 sourceTransform: sourceTransform,
                 composer: composer,
-                timing: RecorderExportTiming(speed: playbackSpeed))]
+                timing: RecorderExportTiming(speed: playbackSpeed),
+                heldFrames: heldFrames)]
             composition.frameDuration = CMTime(value: 1,
                                                timescale: CMTimeScale(max(1, frameRate)))
             composition.renderSize = composer.canvasSize
@@ -415,6 +492,51 @@ final class RecorderComposer {
     }
 }
 
+/// The frames of a saved video that show nothing the frame before them did
+/// not: the screen was still and whatever is drawn on it was too.
+///
+/// A recording holds a frame only when the screen changes, and one saved
+/// with nothing drawn on it keeps just those. With a pointer drawn every
+/// place in the file was drawn and encoded anew, moving or not, and the
+/// encoder is what a save waits on: at full Retina size it takes as long
+/// over a frame that repeats the last as over a new one. Between a third
+/// and a half of the frames of everyday recordings are such repeats.
+///
+/// The compositor notes them here instead of drawing them, and the export
+/// leaves them out of the file, where the frame before is simply shown for
+/// longer, as it is in a recording with nothing drawn on it.
+final class RecorderHeldFrames: @unchecked Sendable {
+    private let lock = NSLock()
+    private let scale: CMTimeScale
+    private var places: Set<Int64> = []
+
+    init(frameRate: Int) {
+        scale = CMTimeScale(max(1, frameRate))
+    }
+
+    private func place(_ time: CMTime) -> Int64? {
+        guard time.isNumeric else { return nil }
+        return CMTimeConvertScale(time, timescale: scale, method: .roundHalfAwayFromZero).value
+    }
+
+    /// The frame composed for `time` repeats the one before it.
+    func note(_ time: CMTime) {
+        guard let place = place(time) else { return }
+        lock.lock()
+        places.insert(place)
+        lock.unlock()
+    }
+
+    /// Whether the frame at `time` was noted. Answers once: the frame is
+    /// then either left out or written, and the note is spent.
+    func take(_ time: CMTime) -> Bool {
+        guard let place = place(time) else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        return places.remove(place) != nil
+    }
+}
+
 /// The whole timeline as one instruction, carrying what every frame is drawn
 /// with.
 private final class RecorderCompositionInstruction: NSObject, AVVideoCompositionInstructionProtocol,
@@ -430,15 +552,20 @@ private final class RecorderCompositionInstruction: NSObject, AVVideoComposition
     /// Only read while rendering, from whichever thread asks for a frame.
     let composer: RecorderComposer
     let timing: RecorderExportTiming
+    /// Where frames that repeat the one before are noted instead of drawn.
+    /// Only an export that leaves them out of its file passes one.
+    let heldFrames: RecorderHeldFrames?
 
     init(timeRange: CMTimeRange, trackID: CMPersistentTrackID, sourceTransform: CGAffineTransform,
          composer: RecorderComposer,
-         timing: RecorderExportTiming) {
+         timing: RecorderExportTiming,
+         heldFrames: RecorderHeldFrames?) {
         self.timeRange = timeRange
         self.trackID = trackID
         self.sourceTransform = sourceTransform
         self.composer = composer
         self.timing = timing
+        self.heldFrames = heldFrames
         requiredSourceTrackIDs = [NSNumber(value: trackID)]
     }
 }
@@ -458,11 +585,53 @@ private final class RecorderVideoCompositor: NSObject, AVVideoCompositing, @unch
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
     ]
 
-    func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {}
+    /// The last frame drawn for an export that leaves repeats out, and what
+    /// it was drawn from. The recording's frame is kept, not just compared:
+    /// while it is held here its buffer cannot be handed out again with
+    /// another picture in it, so the same buffer is the same picture.
+    private struct Drawn {
+        let instruction: RecorderCompositionInstruction
+        let source: CVPixelBuffer?
+        let state: RecorderComposer.FrameState
+        let output: CVPixelBuffer
+    }
+    private let lock = NSLock()
+    private var drawn: Drawn?
+
+    func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {
+        lock.lock()
+        drawn = nil
+        lock.unlock()
+    }
 
     func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
-        guard let instruction = request.videoCompositionInstruction as? RecorderCompositionInstruction,
-              let output = request.renderContext.newPixelBuffer() else {
+        guard let instruction = request.videoCompositionInstruction as? RecorderCompositionInstruction else {
+            request.finish(with: NSError(domain: AVFoundationErrorDomain,
+                                         code: AVError.Code.unknown.rawValue))
+            return
+        }
+        let sourceBuffer = request.sourceFrame(byTrackID: instruction.trackID)
+        // Plans are built on the edited, unscaled clock. Map back before
+        // looking up zooms, cursor shapes, captions and privacy blurs,
+        // including frames on either side of a cut.
+        let seconds = instruction.timing.sourceTime(
+            forOutputTime: CMTimeGetSeconds(request.compositionTime))
+        var state: RecorderComposer.FrameState?
+        if let heldFrames = instruction.heldFrames {
+            let now = instruction.composer.frameState(at: seconds)
+            state = now
+            lock.lock()
+            let last = drawn
+            lock.unlock()
+            if let last, last.instruction === instruction, last.source === sourceBuffer, last.state == now {
+                // Noted before the frame is handed on, so whoever reads the
+                // frame already finds the note.
+                heldFrames.note(request.compositionTime)
+                request.finish(withComposedVideoFrame: last.output)
+                return
+            }
+        }
+        guard let output = request.renderContext.newPixelBuffer() else {
             request.finish(with: NSError(domain: AVFoundationErrorDomain,
                                          code: AVError.Code.unknown.rawValue))
             return
@@ -470,14 +639,9 @@ private final class RecorderVideoCompositor: NSObject, AVVideoCompositing, @unch
         // Audio can run a little past the last video frame. There the frame
         // is drawn on nothing, as the Core Image handler drew it, rather than
         // failing the whole export.
-        let source = request.sourceFrame(byTrackID: instruction.trackID)
+        let source = sourceBuffer
             .map { CIImage(cvPixelBuffer: $0).transformed(by: instruction.sourceTransform) }
             ?? CIImage.empty()
-        // Plans are built on the edited, unscaled clock. Map back before
-        // looking up zooms, cursor shapes, captions and privacy blurs,
-        // including frames on either side of a cut.
-        let seconds = instruction.timing.sourceTime(
-            forOutputTime: CMTimeGetSeconds(request.compositionTime))
         // Over black, as the Core Image handler drew it: a buffer from the
         // pool still holds an earlier frame wherever this one draws nothing.
         let frame = instruction.composer.render(source, at: seconds)
@@ -490,6 +654,11 @@ private final class RecorderVideoCompositor: NSObject, AVVideoCompositing, @unch
         } catch {
             request.finish(with: error)
             return
+        }
+        if let state {
+            lock.lock()
+            drawn = Drawn(instruction: instruction, source: sourceBuffer, state: state, output: output)
+            lock.unlock()
         }
         request.finish(withComposedVideoFrame: output)
     }

@@ -13,6 +13,7 @@ import Foundation
 enum RecorderExportEndingTests {
     static func run(_ suite: TestSuite) {
         places(suite)
+        heldFrames(suite)
         let done = DispatchSemaphore(value: 0)
         Task.detached {
             do {
@@ -52,6 +53,59 @@ enum RecorderExportEndingTests {
                 && places(after: 200, before: 180, of: 180).isEmpty
                 && places(after: 0, before: 0, of: 0).isEmpty,
                      "no frame is written again before the first one or after the end of the file")
+    }
+
+    /// What tells a frame that repeats the one before it from one that has
+    /// to be drawn: everything drawn on it, and nothing that is not.
+    private static func heldFrames(_ suite: TestSuite) {
+        func composer(_ samples: [RecorderMotion.Sample], clicks: [RecorderMotion.Click] = [],
+                      edit: (inout RecorderEditDocument) -> Void = { _ in }) -> RecorderComposer? {
+            var document = RecorderEditDocument.asRecorded(quality: Quality.balanced.rawValue, showsClicks: true)
+            edit(&document)
+            return RecorderComposer.makePlan(document: document,
+                                             track: RecorderPointerTrack(samples: samples, clicks: clicks),
+                                             sourceSize: CGSize(width: 640, height: 400),
+                                             frameRate: 60, duration: 2).map { RecorderComposer(plan: $0) }
+        }
+        func samples(visible: Bool = true, movingFor moving: Double) -> [RecorderMotion.Sample] {
+            stride(from: 0.0, to: 2, by: 1.0 / 120).map {
+                RecorderMotion.Sample(time: $0, point: CGPoint(x: 0.1 + 0.4 * min($0, moving), y: 0.5),
+                                      shapeIndex: 0, isPointerVisible: visible)
+            }
+        }
+        func repeats(_ composer: RecorderComposer?, _ range: ClosedRange<Int>) -> Int {
+            guard let composer else { return -1 }
+            return range.filter {
+                composer.frameState(at: Double($0) / 60) == composer.frameState(at: Double($0 - 1) / 60)
+            }.count
+        }
+        // The pointer travels for the first second and rests for the next.
+        let stops = composer(samples(movingFor: 1))
+        suite.expect(repeats(stops, 2...58) == 0 && repeats(stops, 70...119) == 50,
+                     "a frame repeats the one before only while the pointer rests: "
+                         + "\(repeats(stops, 2...58)) while it moved, \(repeats(stops, 70...119)) of 50 at rest")
+        let hidden = composer(samples(visible: false, movingFor: 2))
+        suite.expect(repeats(hidden, 2...119) == 118,
+                     "a pointer that is hidden draws nothing, wherever it moves")
+        let clicked = composer(samples(movingFor: 1), clicks: [.init(time: 1.5, isDown: true),
+                                                                .init(time: 1.6, isDown: false)])
+        suite.expect(repeats(clicked, 70...80) == 11 && repeats(clicked, 92...100) == 0,
+                     "a click on a resting pointer is drawn while its ring spreads: "
+                         + "\(repeats(clicked, 70...80)) of 11 before it, \(repeats(clicked, 92...100)) during")
+        let blurred = composer(samples(visible: false, movingFor: 2)) {
+            $0.blurs = [RecorderBlurRegion(start: 0.5, end: 1, rect: CGRect(x: 0, y: 0, width: 0.5, height: 0.5))]
+        }
+        suite.expect(repeats(blurred, 2...119) < 118 && repeats(blurred, 40...50) == 11
+                && repeats(blurred, 70...119) == 50,
+                     "a frame where an area becomes unreadable, or readable again, is never a repeat")
+
+        let held = RecorderHeldFrames(frameRate: 60)
+        held.note(CMTime(value: 30, timescale: 60))
+        suite.expect(!held.take(CMTime(value: 29, timescale: 60))
+                && held.take(CMTime(value: 300, timescale: 600))
+                && !held.take(CMTime(value: 30, timescale: 60))
+                && !held.take(.invalid),
+                     "a frame noted as a repeat is left out once, and no other frame is")
     }
 
     // MARK: - Takes
@@ -210,12 +264,15 @@ enum RecorderExportEndingTests {
                              "\(label) ends its picture with its sound: \(file.picture) s and "
                                  + "\(String(describing: file.sound)) s")
 
-                // A file with frames drawn, or one made smaller, holds every
-                // place. The others hold the frames recorded and the ones
-                // that close the file, and the recorder's own closing frame
-                // when the reader hands it on.
-                let drawn = name == "composed" || quality == .small
-                let stored = drawn ? places...places : (pictures + closing)...(pictures + closing + 1)
+                // Every file holds the frames recorded and the ones that
+                // close it, and the recorder's own closing frame when the
+                // reader hands it on. One with frames drawn, or made
+                // smaller, draws nothing again for the places where the
+                // screen rested and what is drawn on it did not change.
+                let stored = (pictures + closing)...(pictures + closing + 1)
+                suite.expect(file.times.count < places,
+                             "\(label) is not drawn and encoded again for the second it rested: "
+                                 + "\(file.times.count) frames for \(places) places")
                 let ending = file.times.suffix(closing)
                 let steady = zip(ending, ending.dropFirst()).allSatisfy { abs(($1 - $0) - 1 / Double(rate)) < 0.002 }
                 suite.expect(stored.contains(file.times.count) && ending.count == closing && steady
@@ -231,6 +288,36 @@ enum RecorderExportEndingTests {
                                  + "last grey \(levels.last ?? -1) for \(lastGrey)")
             }
         }
+
+        // A pointer is drawn on every frame, so a frame is only left out
+        // where the pointer rested with the screen. One that keeps moving
+        // over a still screen is drawn in every place it moves through.
+        func pointer(movingFor moving: Double) -> RecorderPointerTrack {
+            // Along the top, clear of the middle the grey is read from.
+            RecorderPointerTrack(samples: stride(from: 0.0, to: seconds, by: 1.0 / 120).map {
+                let travelled = min($0, moving) / seconds
+                return RecorderMotion.Sample(time: $0, point: CGPoint(x: 0.1 + 0.8 * travelled, y: 0.05),
+                                             shapeIndex: 0, isPointerVisible: true)
+            })
+        }
+        let asRecorded = RecorderEditDocument.asRecorded(quality: Quality.balanced.rawValue, showsClicks: true)
+        for (name, moving, expected) in [
+            ("stopped with the screen", 2.0, (recorded + closing)...(recorded + closing + 1)),
+            ("kept moving over the still screen", seconds, 180...180),
+        ] {
+            try pointer(movingFor: moving).encoded().write(to: rested.pointerURL)
+            guard let (url, file) = try await export(rested, asRecorded, as: "pointer-\(Int(moving))", suite)
+            else { continue }
+            let levels = try await RecorderExportEncoderTests.shownLevels(url)
+            let shown = frames(shownIn: levels, kept: 1)
+            suite.expect(expected.contains(file.times.count) && ends(file.picture, with: seconds, rate: 60)
+                    && abs(file.picture - (file.sound ?? 0)) < 1.0 / 60 + 0.03
+                    && shown.count == recorded && shown.inOrder,
+                         "a recording whose pointer \(name) is saved with the frames that differ and lasts "
+                             + "as long as it did: \(file.times.count) frames for \(expected), "
+                             + "\(file.picture) s, \(shown.count) of \(recorded) pictures")
+        }
+        try? FileManager.default.removeItem(at: rested.pointerURL)
 
         // The edit decides where the file ends: a trim inside the rest, one
         // that falls between two frames, and a speed other than the one it
