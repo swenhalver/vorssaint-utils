@@ -765,16 +765,16 @@ enum RecorderSupport {
         copiesToClipboard && thumbnailIsUp && exported
     }
 
-    /// Whether the clipboard is promised the recording the moment Stop is
-    /// pressed, before its file exists. That is right for every recording
-    /// that will be saved and copied without another decision: one that
-    /// leaves a thumbnail, one saved straight away, and one cut short and
-    /// kept as captured. A recording that opens in the editor is not copied
-    /// until the editor is told to, and one that never started has nothing
-    /// to promise.
-    static func promisesClipboardOnStop(copiesToClipboard: Bool, recording: Bool, audioOnly: Bool,
-                                        cutShort: Bool, showsThumbnail: Bool,
-                                        opensEditor: Bool) -> Bool {
+    /// Whether the recording goes on the clipboard the moment Stop is
+    /// pressed, as a link to the place its file is about to be saved. That
+    /// is right for every recording that will be saved and copied without
+    /// another decision: one that leaves a thumbnail, one saved straight
+    /// away, and one cut short and kept as captured. A recording that opens
+    /// in the editor is not copied until the editor is told to, and one that
+    /// never started has no file coming.
+    static func copiesLinkOnStop(copiesToClipboard: Bool, recording: Bool, audioOnly: Bool,
+                                 cutShort: Bool, showsThumbnail: Bool,
+                                 opensEditor: Bool) -> Bool {
         guard copiesToClipboard, recording, !audioOnly else { return false }
         return cutShort || showsThumbnail || !opensEditor
     }
@@ -914,6 +914,40 @@ enum RecorderSupport {
         } catch {
             return false
         }
+    }
+
+    /// Puts a finished file at a place nothing is at yet, whole or not at
+    /// all: a link to that place may already be on the clipboard, and a
+    /// paste must never find part of a file there. The file is brought next
+    /// to the place under a hidden name first, which on another volume is
+    /// the slow part, and takes its name in one step. Whatever turns up at
+    /// the place meanwhile is left alone, and the file then stays where it
+    /// was. `keepingOriginal` leaves the file where it came from as well.
+    static func land(_ file: URL, at destination: URL, keepingOriginal: Bool) throws {
+        let manager = FileManager.default
+        guard !manager.fileExists(atPath: destination.path) else {
+            throw CocoaError(.fileWriteFileExists)
+        }
+        let staged = stagingURL(for: destination)
+        var moved = false
+        do {
+            if keepingOriginal {
+                try manager.copyItem(at: file, to: staged)
+            } else {
+                do {
+                    try manager.moveItem(at: file, to: staged)
+                    moved = true
+                } catch {
+                    try manager.copyItem(at: file, to: staged)
+                }
+            }
+            try manager.moveItem(at: staged, to: destination)
+        } catch {
+            if moved, (try? manager.moveItem(at: staged, to: file)) != nil { throw error }
+            try? manager.removeItem(at: staged)
+            throw error
+        }
+        if !keepingOriginal, !moved { try? manager.removeItem(at: file) }
     }
 
     // MARK: - Trim

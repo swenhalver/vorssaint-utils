@@ -11,9 +11,10 @@ import UniformTypeIdentifiers
 /// way the saved file will be. Whoever needs the file waits for the one
 /// export instead of starting another.
 ///
-/// The export also carries the promise the clipboard was given when the
-/// recording stopped: whoever saves the file keeps it, and a promise nobody
-/// kept by the time the export has ended and been heard is broken.
+/// The export also carries the link the clipboard was given when the
+/// recording stopped, which names the place the file is to be saved: whoever
+/// saves the file puts it there, and a link nobody has made good by the time
+/// the export has ended and been heard comes off the clipboard.
 final class RecorderQuickExport {
     enum State { case running, finished, failed }
 
@@ -25,18 +26,20 @@ final class RecorderQuickExport {
     private(set) var state = State.running
     private var waiters: [(URL?) -> Void] = []
     private var started = false
-    /// The clipboard's promise of this recording, when it was given one.
-    private(set) var promise: CaptureClipboardPromise?
+    /// The clipboard's link to this recording, when it was given one.
+    private(set) var link: CaptureClipboardLink?
 
     init?(take: RecorderTakeStore.Take, strings: RecorderFeatureStrings,
-          promise: CaptureClipboardPromise? = nil) {
+          link: CaptureClipboardLink? = nil) {
         guard let folder = Self.makeFolder() else { return nil }
         self.take = take
-        self.promise = promise
-        let name = RecorderSupport.recordingFileName(prefix: strings.fileNamePrefix,
-                                                     date: Date(),
-                                                     uses12HourClock: RecorderSupport.systemUses12HourClock,
-                                                     fileExtension: "mp4")
+        self.link = link
+        // A recording already linked has its name.
+        let name = link?.destination.lastPathComponent
+            ?? RecorderSupport.recordingFileName(prefix: strings.fileNamePrefix,
+                                                 date: Date(),
+                                                 uses12HourClock: RecorderSupport.systemUses12HourClock,
+                                                 fileExtension: "mp4")
         fileURL = folder.appendingPathComponent(name)
     }
 
@@ -74,11 +77,11 @@ final class RecorderQuickExport {
         if state != .running { removeFile() }
     }
 
-    /// Gives the promise to whoever saves the recording another way, so the
+    /// Gives the link to whoever saves the recording another way, so the
     /// end of this export no longer decides it.
-    func handOverPromise() -> CaptureClipboardPromise? {
-        defer { promise = nil }
-        return promise
+    func handOverLink() -> CaptureClipboardLink? {
+        defer { link = nil }
+        return link
     }
 
     func removeFile() {
@@ -91,10 +94,10 @@ final class RecorderQuickExport {
         let waiting = waiters
         waiters = []
         waiting.forEach { $0(result == .finished ? fileURL : nil) }
-        // Everyone who could have saved the file has heard. A promise still
-        // open has nobody left to keep it: the recording was thrown away,
-        // went to the editor, or was only dropped into another app.
-        if promise?.isPending == true { promise?.breakPromise() }
+        // Everyone who could have saved the file has heard. A link still
+        // open has nobody left to make it good: the recording was thrown
+        // away, went to the editor, or was only dropped into another app.
+        if link?.isOpen == true { link?.withdraw() }
     }
 
     /// One folder per export in the app's caches, cleared of anything a day
@@ -126,10 +129,10 @@ final class RecorderQuickExport {
 /// A click opens the editor (trim, cut, share, delete). Dragging it hands the
 /// file to another app instead of saving it. A right click offers the rest.
 ///
-/// With copying on, the clipboard is promised the file when the recording
-/// stops, and the recording is saved as soon as its file is written, while
-/// the thumbnail is still up, so pasting waits on neither the thumbnail nor
-/// the folder. From then on it stands for a recording already kept:
+/// With copying on, the clipboard has a link to the file from the moment the
+/// recording stops, and the recording is saved where the link says as soon
+/// as its file is written, while the thumbnail is still up, so pasting never
+/// waits on the thumbnail. From then on it stands for a recording already kept:
 /// leaving it alone only clears it away, the editor and a drag work on a
 /// recording that is in the folder as well, and Discard takes the file back.
 final class RecorderThumbnailController: NSObject, NSDraggingSource, NSFilePromiseProviderDelegate {
@@ -151,10 +154,10 @@ final class RecorderThumbnailController: NSObject, NSDraggingSource, NSFilePromi
     private var toolbarStrings: CaptureToolbarStrings { FeatureStrings.captureToolbar(L10n.shared.language) }
 
     init?(take: RecorderTakeStore.Take, displayID: CGDirectDisplayID,
-          promise: CaptureClipboardPromise? = nil) {
+          link: CaptureClipboardLink? = nil) {
         guard let export = RecorderQuickExport(take: take,
                                                strings: FeatureStrings.recorder(L10n.shared.language),
-                                               promise: promise)
+                                               link: link)
         else { return nil }
         self.take = take
         self.export = export
@@ -320,8 +323,8 @@ final class RecorderThumbnailController: NSObject, NSDraggingSource, NSFilePromi
     /// Dropped into another app: that app has the file now, so nothing is
     /// saved to the folder as well, as with the system's thumbnail. A
     /// recording saved while the thumbnail was up stays where it was saved,
-    /// and one the clipboard is still promised is saved for it: a paste
-    /// needs a file that stays.
+    /// and one the clipboard still links to is saved for it: the link
+    /// needs its file.
     private func handedOff() {
         guard close() else { return }
         export.whenDone { [weak self] url in
@@ -329,10 +332,10 @@ final class RecorderThumbnailController: NSObject, NSDraggingSource, NSFilePromi
             if url == nil {
                 // The drop could not be given a file: keep the recording.
                 ScreenRecorderService.shared.saveAsRecorded(self.take, export: nil, reveal: false,
-                                                            promise: self.export.handOverPromise()) {}
+                                                            link: self.export.handOverLink()) {}
             } else {
-                if self.saved == nil, let promise = self.export.promise,
-                   promise.isPending, promise.holdsClipboard {
+                if self.saved == nil, let link = self.export.link,
+                   link.isOpen, link.holdsClipboard {
                     self.saved = ScreenRecorderService.shared.saveWhileShown(self.export)
                 }
                 RecorderTakeStore.shared.delete(self.take)

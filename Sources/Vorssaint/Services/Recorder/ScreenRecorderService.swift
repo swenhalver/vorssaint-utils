@@ -874,22 +874,29 @@ final class ScreenRecorderService: ObservableObject {
             return
         }
         let cancelsAudioStartup = session.isAudioOnly && !isRecording && !interrupted
-        // The clipboard has the recording from this moment, as a promise the
-        // save keeps: closing the capture and writing the file out come
-        // after, and nobody pasting waits to be told the file is ready.
+        // The clipboard has the recording from this moment, as a link to
+        // the place its file is about to be saved: closing the capture and
+        // writing the file out come after, and the file takes that place
+        // whole when it is ready.
         let pressed = CACurrentMediaTime()
         stopPressedAt = pressed
         let defaults = UserDefaults.standard
-        let promisesClipboard = RecorderSupport.promisesClipboardOnStop(
+        // Cut short, the recording is kept as captured, under its own kind.
+        let cutShort = reason != nil || !AppFeature.screenRecorder.isAvailable
+        let copiesLink = RecorderSupport.copiesLinkOnStop(
             copiesToClipboard: ScreenshotSupport.capturesCopyToClipboard(in: defaults),
             recording: isRecording,
             audioOnly: session.isAudioOnly,
-            cutShort: reason != nil || !AppFeature.screenRecorder.isAvailable,
+            cutShort: cutShort,
             showsThumbnail: defaults.bool(forKey: DefaultsKey.recorderFloatingThumbnail),
             opensEditor: defaults.bool(forKey: DefaultsKey.recorderOpenEditor))
-        let promise = promisesClipboard ? CaptureClipboardPromise() : nil
-        if promise != nil {
-            Self.log.info("Recording promised to the clipboard \(CACurrentMediaTime() - pressed, format: .fixed(precision: 3)) s after Stop")
+        let link = copiesLink
+            ? CaptureClipboardLink(to: Self.saveDestination(
+                strings: strings,
+                fileExtension: cutShort ? session.take.videoURL.pathExtension : "mp4"))
+            : nil
+        if link != nil {
+            Self.log.info("Recording's link on the clipboard \(CACurrentMediaTime() - pressed, format: .fixed(precision: 3)) s after Stop")
         }
         isFinishing = true
         invalidatePendingStart()
@@ -910,18 +917,18 @@ final class ScreenRecorderService: ObservableObject {
             Task { @MainActor [weak self] in
                 let written = await session.stop()
                 guard let self else {
-                    promise?.breakPromise()
+                    link?.withdraw()
                     return
                 }
                 self.finishStop(session, written: written, cancelsAudioStartup: false, reason: reason,
-                                promise: promise)
+                                link: link)
             }
         }
     }
 
     private func finishStop(_ session: RecorderSession, written: Bool,
                             cancelsAudioStartup: Bool, reason: String?,
-                            promise: CaptureClipboardPromise? = nil) {
+                            link: CaptureClipboardLink? = nil) {
         self.session = nil
         isFinishing = false
         if isTerminating, session.isAudioOnly {
@@ -940,9 +947,9 @@ final class ScreenRecorderService: ObservableObject {
             if session.isAudioOnly { RecorderTakeStore.shared.finishAudioCapture(session.take, written: true) }
             let warning = session.finalizationFailure == .noMedia ? strings.audioNoMedia : nil
             deliver(session.take, audioOnly: session.isAudioOnly, reason: reason ?? warning,
-                    displayID: session.region?.displayID, promise: promise)
+                    displayID: session.region?.displayID, link: link)
         } else {
-            promise?.breakPromise()
+            link?.withdraw()
             if session.isAudioOnly {
                 RecorderTakeStore.shared.finishAudioCapture(session.take, written: false)
                 refreshRecoverableAudio()
@@ -996,11 +1003,11 @@ final class ScreenRecorderService: ObservableObject {
     /// again would need room the disk does not have. A sound-only recording
     /// has no picture for a thumbnail or the editor, so it is saved at once.
     ///
-    /// `promise` is the clipboard's promise of this recording, made when
-    /// Stop was pressed. Whichever way the recording is saved keeps it, and
-    /// the editor, which copies only when told to, breaks it.
+    /// `link` is the clipboard's link to this recording, copied when Stop
+    /// was pressed. Whichever way the recording is saved puts the file where
+    /// it says, and the editor, which copies only when told to, withdraws it.
     private func deliver(_ take: RecorderTakeStore.Take, audioOnly: Bool, reason: String?,
-                         displayID: CGDirectDisplayID?, promise: CaptureClipboardPromise? = nil) {
+                         displayID: CGDirectDisplayID?, link: CaptureClipboardLink? = nil) {
         if audioOnly {
             saveAudio(take, reason: reason)
             return
@@ -1009,7 +1016,7 @@ final class ScreenRecorderService: ObservableObject {
         if reason == nil, AppFeature.screenRecorder.isAvailable {
             if defaults.bool(forKey: DefaultsKey.recorderFloatingThumbnail),
                let thumbnail = RecorderThumbnailController(take: take, displayID: displayID ?? CGMainDisplayID(),
-                                                           promise: promise) {
+                                                           link: link) {
                 thumbnail.onFinish = { [weak self] finished in
                     self?.thumbnails.removeAll { $0 === finished }
                 }
@@ -1018,13 +1025,13 @@ final class ScreenRecorderService: ObservableObject {
                 return
             }
             if defaults.bool(forKey: DefaultsKey.recorderOpenEditor), openEditor(with: take) {
-                promise?.breakPromise()
+                link?.withdraw()
                 return
             }
-            saveAsRecorded(take, export: nil, reveal: false, promise: promise) {}
+            saveAsRecorded(take, export: nil, reveal: false, link: link) {}
             return
         }
-        saveDirect(take, reason: reason, promise: promise)
+        saveDirect(take, reason: reason, link: link)
     }
 
     /// Saves the recording as it was recorded, pointer included, into the
@@ -1035,11 +1042,11 @@ final class ScreenRecorderService: ObservableObject {
                         export existing: RecorderQuickExport?,
                         reveal: Bool,
                         alwaysCopies: Bool = false,
-                        promise: CaptureClipboardPromise? = nil,
+                        link: CaptureClipboardLink? = nil,
                         completion: @escaping () -> Void) {
         guard let export = existing ?? RecorderQuickExport(take: take, strings: strings,
-                                                           promise: promise) else {
-            saveDirect(take, reason: nil, promise: promise)
+                                                           link: link) else {
+            saveDirect(take, reason: nil, link: link)
             completion()
             return
         }
@@ -1050,39 +1057,40 @@ final class ScreenRecorderService: ObservableObject {
             // Already saved while the app was quitting.
             guard self.savingExports.removeValue(forKey: take.id) != nil else { return }
             defer { completion() }
-            guard let url else {
+            guard url != nil, let destination = self.place(export, keepingOriginal: false) else {
                 export.removeFile()
                 NSSound.beep()
                 QuickToolHUD.show(icon: "record.circle", message: self.strings.exportFailed)
                 if !self.openEditor(with: take) {
-                    self.saveDirect(take, reason: nil, promise: export.handOverPromise())
-                }
-                return
-            }
-            let destination = Self.saveDestination(strings: self.strings, fileExtension: "mp4")
-            let manager = FileManager.default
-            do {
-                do {
-                    try manager.moveItem(at: url, to: destination)
-                } catch {
-                    try manager.copyItem(at: url, to: destination)
-                }
-            } catch {
-                NSSound.beep()
-                QuickToolHUD.show(icon: "record.circle", message: self.strings.exportFailed)
-                export.removeFile()
-                if !self.openEditor(with: take) {
-                    self.saveDirect(take, reason: nil, promise: export.handOverPromise())
+                    self.saveDirect(take, reason: nil, link: export.handOverLink())
                 }
                 return
             }
             export.removeFile()
             RecorderTakeStore.shared.delete(take)
             self.announceSaved(destination, reason: nil, alwaysCopies: alwaysCopies,
-                               promise: export.promise)
+                               link: export.link)
             if reveal { NSWorkspace.shared.activateFileViewerSelecting([destination]) }
         }
         sweepTakes()
+    }
+
+    /// Puts an export's finished file in the folder, whole in one step, and
+    /// says where: the place the clipboard's link named when there is one,
+    /// so the link is good the moment the file is there. Only when that
+    /// place cannot take it, because the folder has gone or something else
+    /// turned up under the name, does the file get a new name. Nil when it
+    /// could not be put anywhere.
+    private func place(_ export: RecorderQuickExport, keepingOriginal: Bool) -> URL? {
+        guard export.state == .finished else { return nil }
+        if let named = export.link?.destination,
+           (try? RecorderSupport.land(export.fileURL, at: named, keepingOriginal: keepingOriginal)) != nil {
+            return named
+        }
+        let fresh = Self.saveDestination(strings: strings, fileExtension: "mp4")
+        guard (try? RecorderSupport.land(export.fileURL, at: fresh, keepingOriginal: keepingOriginal)) != nil
+        else { return nil }
+        return fresh
     }
 
     /// A recording saved while its thumbnail was still in the corner: where
@@ -1100,14 +1108,11 @@ final class ScreenRecorderService: ObservableObject {
     /// when the file could not be put in the folder: the thumbnail then
     /// saves the usual way, and that is where a failure is reported.
     func saveWhileShown(_ export: RecorderQuickExport) -> SavedWhileShown? {
-        guard export.state == .finished else { return nil }
-        let destination = Self.saveDestination(strings: strings, fileExtension: "mp4")
         // Copied rather than moved: a drag hands over the private file, and
         // may already have promised it. On the same volume the copy is a
         // clone and takes neither time nor room.
-        guard (try? FileManager.default.copyItem(at: export.fileURL, to: destination)) != nil
-        else { return nil }
-        let copied = announceSaved(destination, reason: nil, promise: export.promise)
+        guard let destination = place(export, keepingOriginal: true) else { return nil }
+        let copied = announceSaved(destination, reason: nil, link: export.link)
         return SavedWhileShown(url: destination,
                                clipboardChange: copied ? NSPasteboard.general.changeCount : nil)
     }
@@ -1133,8 +1138,8 @@ final class ScreenRecorderService: ObservableObject {
     func discardSaved(_ saved: SavedWhileShown, take: RecorderTakeStore.Take,
                       export: RecorderQuickExport) {
         try? FileManager.default.removeItem(at: saved.url)
-        if let promise = export.promise {
-            promise.withdraw()
+        if let link = export.link {
+            link.withdraw()
         } else if let change = saved.clipboardChange {
             CaptureClipboard.withdraw(changeCount: change)
         }
@@ -1144,36 +1149,44 @@ final class ScreenRecorderService: ObservableObject {
     }
 
     /// The app is quitting: whatever can be kept is kept now, without
-    /// waiting on an export. A clipboard still promised the recording gets
-    /// the file that was kept, so the promise does not die with the app.
+    /// waiting on an export. A clipboard still linked to the recording is
+    /// pointed at the file that was kept, or cleared of a link to none.
     func saveSynchronously(_ take: RecorderTakeStore.Take, export: RecorderQuickExport) {
-        let destination = Self.saveDestination(strings: strings,
-                                               fileExtension: export.state == .finished ? "mp4" : "mov")
-        if export.state == .finished,
-           (try? FileManager.default.moveItem(at: export.fileURL, to: destination)) != nil {
+        if let destination = place(export, keepingOriginal: false) {
             RecorderTakeStore.shared.delete(take)
-            export.promise?.keep(destination)
+            export.link?.confirm(destination)
             return
         }
         export.cancel()
+        let destination = Self.saveDestination(strings: strings, fileExtension: "mov")
         if (try? RecorderTakeStore.shared.saveDirectly(take, to: destination)) != nil {
-            export.promise?.keep(destination)
+            export.link?.confirm(destination)
+        } else {
+            export.link?.withdraw()
         }
     }
 
+    /// Saves the take as it was captured. A link that already names a file
+    /// of the take's kind gets it there; any other is pointed at where the
+    /// file went.
     private func saveDirect(_ take: RecorderTakeStore.Take, reason: String?,
-                            promise: CaptureClipboardPromise? = nil) {
-        let destination = Self.saveDestination(strings: strings, fileExtension: take.videoURL.pathExtension)
+                            link: CaptureClipboardLink? = nil) {
+        let kind = take.videoURL.pathExtension
+        var destination = Self.saveDestination(strings: strings, fileExtension: kind)
+        if let named = link?.destination, named.pathExtension == kind,
+           !FileManager.default.fileExists(atPath: named.path) {
+            destination = named
+        }
         do {
             try RecorderTakeStore.shared.saveDirectly(take, to: destination)
         } catch {
             NSSound.beep()
             QuickToolHUD.show(icon: "record.circle", message: strings.recordFailed)
-            promise?.breakPromise()
+            link?.withdraw()
             openEditor(with: take)
             return
         }
-        announceSaved(destination, reason: reason, promise: promise)
+        announceSaved(destination, reason: reason, link: link)
     }
 
     func saveAudio(_ take: RecorderTakeStore.Take, reason: String? = nil) {
@@ -1237,19 +1250,19 @@ final class ScreenRecorderService: ObservableObject {
 
     /// Every saved recording lands in the recent captures and, unless that
     /// was turned off, on the clipboard as a file. A recording the
-    /// clipboard was promised keeps that promise instead of copying again,
-    /// which leaves alone whatever has been copied since. Asked for by
-    /// name, the copy is made either way.
+    /// clipboard has had a link to since it stopped is there already and is
+    /// not copied again, which leaves alone whatever has been copied since.
+    /// Asked for by name, the copy is made either way.
     @discardableResult
     private func announceSaved(_ destination: URL, reason: String?, audioOnly: Bool = false,
                                alwaysCopies: Bool = false,
-                               promise: CaptureClipboardPromise? = nil) -> Bool {
+                               link: CaptureClipboardLink? = nil) -> Bool {
         RecentCaptureService.shared.recordRecording(at: destination, audioOnly: audioOnly)
         let copied: Bool
-        if let promise {
-            copied = promise.keep(destination) || (alwaysCopies && CaptureClipboard.copyFile(destination))
+        if let link {
+            copied = link.confirm(destination) || (alwaysCopies && CaptureClipboard.copyFile(destination))
             if let stopPressedAt {
-                Self.log.info("Promised recording saved \(CACurrentMediaTime() - stopPressedAt, format: .fixed(precision: 3)) s after Stop")
+                Self.log.info("Linked recording's file in place \(CACurrentMediaTime() - stopPressedAt, format: .fixed(precision: 3)) s after Stop")
             }
         } else {
             copied = alwaysCopies
@@ -1288,8 +1301,11 @@ final class ScreenRecorderService: ObservableObject {
                                                      date: Date(),
                                                      uses12HourClock: RecorderSupport.systemUses12HourClock,
                                                      fileExtension: fileExtension)
+        // A name the clipboard already links to is taken too, though its
+        // file has yet to arrive.
         let unique = ScreenshotSupport.uniqueFileName(name) { candidate in
-            manager.fileExists(atPath: destination.appendingPathComponent(candidate).path)
+            let url = destination.appendingPathComponent(candidate)
+            return manager.fileExists(atPath: url.path) || CaptureClipboardLink.isSpokenFor(url)
         }
         return destination.appendingPathComponent(unique)
     }
