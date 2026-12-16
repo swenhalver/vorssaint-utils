@@ -106,6 +106,12 @@ final class RecorderQuickExport {
 /// system recorder does. Left alone, or swiped toward the edge, it saves.
 /// A click opens the editor (trim, cut, share, delete). Dragging it hands the
 /// file to another app instead of saving it. A right click offers the rest.
+///
+/// With copying on, the recording is saved and copied as soon as its file
+/// is written, while the thumbnail is still up, so pasting never waits on
+/// the thumbnail. From then on it stands for a recording already kept:
+/// leaving it alone only clears it away, the editor and a drag work on a
+/// recording that is in the folder as well, and Discard takes the file back.
 final class RecorderThumbnailController: NSObject, NSDraggingSource, NSFilePromiseProviderDelegate {
     let take: RecorderTakeStore.Take
     private let export: RecorderQuickExport
@@ -115,6 +121,8 @@ final class RecorderThumbnailController: NSObject, NSDraggingSource, NSFilePromi
     private var pointerInside = false
     private var dragging = false
     private(set) var isClosed = false
+    /// Set once the recording has been saved with the thumbnail still up.
+    private var saved: ScreenRecorderService.SavedWhileShown?
     private var terminationObserver: NSObjectProtocol?
     /// Called once the thumbnail has handed the take on, however it did.
     var onFinish: ((RecorderThumbnailController) -> Void)?
@@ -142,6 +150,10 @@ final class RecorderThumbnailController: NSObject, NSDraggingSource, NSFilePromi
 
     func show() {
         export.start()
+        // Asked for before anything else can wait on the export, so the file
+        // is saved and copied before a drag's promise or a later outcome
+        // hears that it is ready.
+        export.whenDone { [weak self] url in self?.saveAtOnce(exported: url != nil) }
         let asset = AVURLAsset(url: take.videoURL)
         Task { @MainActor [weak self] in
             let generator = AVAssetImageGenerator(asset: asset)
@@ -206,9 +218,22 @@ final class RecorderThumbnailController: NSObject, NSDraggingSource, NSFilePromi
 
     // MARK: - Outcomes
 
+    private func saveAtOnce(exported: Bool) {
+        guard saved == nil, RecorderSupport.thumbnailSavesAtOnce(
+            copiesToClipboard: ScreenshotSupport.capturesCopyToClipboard(),
+            thumbnailIsUp: !isClosed,
+            exported: exported) else { return }
+        saved = ScreenRecorderService.shared.saveWhileShown(export)
+    }
+
     /// Saves to the chosen folder and copies the file, the default ending.
     func commit(reveal: Bool = false) {
         guard close() else { return }
+        if let saved {
+            ScreenRecorderService.shared.finishSaved(saved, take: take, export: export, reveal: reveal)
+            onFinish?(self)
+            return
+        }
         ScreenRecorderService.shared.saveAsRecorded(take, export: export, reveal: reveal) { [weak self] in
             guard let self else { return }
             self.onFinish?(self)
@@ -228,8 +253,12 @@ final class RecorderThumbnailController: NSObject, NSDraggingSource, NSFilePromi
         guard close() else { return }
         export.cancel()
         export.whenDone { [weak self] _ in self?.export.removeFile() }
-        if !ScreenRecorderService.shared.openEditor(with: take) {
-            ScreenRecorderService.shared.saveAsRecorded(take, export: nil, reveal: false) {}
+        if !ScreenRecorderService.shared.openEditor(with: take, alreadySaved: saved != nil) {
+            if let saved {
+                ScreenRecorderService.shared.finishSaved(saved, take: take, export: export)
+            } else {
+                ScreenRecorderService.shared.saveAsRecorded(take, export: nil, reveal: false) {}
+            }
         }
         onFinish?(self)
     }
@@ -238,6 +267,11 @@ final class RecorderThumbnailController: NSObject, NSDraggingSource, NSFilePromi
     /// copying is off: a pasted file must still exist tomorrow.
     fileprivate func copyFile() {
         guard close() else { return }
+        if let saved {
+            ScreenRecorderService.shared.finishSaved(saved, take: take, export: export, copies: true)
+            onFinish?(self)
+            return
+        }
         ScreenRecorderService.shared.saveAsRecorded(take, export: export, reveal: false,
                                                     alwaysCopies: true) { [weak self] in
             guard let self else { return }
@@ -247,6 +281,11 @@ final class RecorderThumbnailController: NSObject, NSDraggingSource, NSFilePromi
 
     fileprivate func delete() {
         guard close() else { return }
+        if let saved {
+            ScreenRecorderService.shared.discardSaved(saved, take: take, export: export)
+            onFinish?(self)
+            return
+        }
         export.cancel()
         export.whenDone { [weak self] _ in
             guard let self else { return }
@@ -257,7 +296,8 @@ final class RecorderThumbnailController: NSObject, NSDraggingSource, NSFilePromi
     }
 
     /// Dropped into another app: that app has the file now, so nothing is
-    /// saved to the folder as well, as with the system's thumbnail.
+    /// saved to the folder as well, as with the system's thumbnail. A
+    /// recording saved while the thumbnail was up stays where it was saved.
     private func handedOff() {
         guard close() else { return }
         export.whenDone { [weak self] url in
@@ -288,6 +328,10 @@ final class RecorderThumbnailController: NSObject, NSDraggingSource, NSFilePromi
     /// when there is one, otherwise the master as it was captured.
     private func saveBeforeQuitting() {
         guard close() else { return }
+        if let saved {
+            ScreenRecorderService.shared.finishSaved(saved, take: take, export: export)
+            return
+        }
         ScreenRecorderService.shared.saveSynchronously(take, export: export)
     }
 

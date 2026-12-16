@@ -433,10 +433,11 @@ final class ScreenRecorderService: ObservableObject {
 
     @discardableResult
     func openEditor(with take: RecorderTakeStore.Take,
-                    owner: AppFeature = .screenRecorder) -> Bool {
+                    owner: AppFeature = .screenRecorder,
+                    alreadySaved: Bool = false) -> Bool {
         guard owner.isAvailable else { return false }
         WindowActivationPolicy.retain()
-        let editor = RecorderEditorController(take: take)
+        let editor = RecorderEditorController(take: take, alreadySaved: alreadySaved)
         editors.append(editor)
         if owner == .mediaTools { mediaOwnedEditorIDs.insert(ObjectIdentifier(editor)) }
         editor.show()
@@ -1039,6 +1040,60 @@ final class ScreenRecorderService: ObservableObject {
         sweepTakes()
     }
 
+    /// A recording saved while its thumbnail was still in the corner: where
+    /// it went, and the clipboard's change count right after its file was put
+    /// there, when it was.
+    struct SavedWhileShown {
+        let url: URL
+        let clipboardChange: Int?
+    }
+
+    /// Saves a recording whose export has just finished and whose thumbnail
+    /// is still up, so its file is on the clipboard without waiting for the
+    /// thumbnail to leave. The take and the export stay with the thumbnail,
+    /// which can still be dragged, opened in the editor or thrown away. Nil
+    /// when the file could not be put in the folder: the thumbnail then
+    /// saves the usual way, and that is where a failure is reported.
+    func saveWhileShown(_ export: RecorderQuickExport) -> SavedWhileShown? {
+        guard export.state == .finished else { return nil }
+        let destination = Self.saveDestination(strings: strings, fileExtension: "mp4")
+        // Copied rather than moved: a drag hands over the private file, and
+        // may already have promised it. On the same volume the copy is a
+        // clone and takes neither time nor room.
+        guard (try? FileManager.default.copyItem(at: export.fileURL, to: destination)) != nil
+        else { return nil }
+        let copied = announceSaved(destination, reason: nil)
+        return SavedWhileShown(url: destination,
+                               clipboardChange: copied ? NSPasteboard.general.changeCount : nil)
+    }
+
+    /// The thumbnail of a recording already saved has gone. Only the take
+    /// and the private file behind it are left to clear away.
+    func finishSaved(_ saved: SavedWhileShown, take: RecorderTakeStore.Take,
+                     export: RecorderQuickExport, reveal: Bool = false, copies: Bool = false) {
+        export.removeFile()
+        RecorderTakeStore.shared.delete(take)
+        if copies, CaptureClipboard.copyFile(saved.url) {
+            let format = FeatureStrings.screenshot(L10n.shared.language).savedAndCopiedHUDFormat
+            QuickToolHUD.show(icon: "record.circle",
+                              message: String(format: format,
+                                              saved.url.deletingLastPathComponent().lastPathComponent))
+        }
+        if reveal { NSWorkspace.shared.activateFileViewerSelecting([saved.url]) }
+    }
+
+    /// A recording already saved is thrown away after all: its file goes,
+    /// and comes off the clipboard too unless something else was copied
+    /// since, so nothing is left there that can no longer be pasted.
+    func discardSaved(_ saved: SavedWhileShown, take: RecorderTakeStore.Take,
+                      export: RecorderQuickExport) {
+        try? FileManager.default.removeItem(at: saved.url)
+        if let change = saved.clipboardChange { CaptureClipboard.withdraw(changeCount: change) }
+        export.removeFile()
+        RecorderTakeStore.shared.delete(take)
+        RecentCaptureService.shared.reload()
+    }
+
     /// The app is quitting: whatever can be kept is kept now, without
     /// waiting on an export.
     func saveSynchronously(_ take: RecorderTakeStore.Take, export: RecorderQuickExport) {
@@ -1127,8 +1182,9 @@ final class ScreenRecorderService: ObservableObject {
 
     /// Every saved recording lands in the recent captures and, unless that
     /// was turned off, on the clipboard as a file.
+    @discardableResult
     private func announceSaved(_ destination: URL, reason: String?, audioOnly: Bool = false,
-                               alwaysCopies: Bool = false) {
+                               alwaysCopies: Bool = false) -> Bool {
         RecentCaptureService.shared.recordRecording(at: destination, audioOnly: audioOnly)
         let copied = alwaysCopies
             ? CaptureClipboard.copyFile(destination)
@@ -1138,6 +1194,7 @@ final class ScreenRecorderService: ObservableObject {
             ? FeatureStrings.screenshot(L10n.shared.language).savedAndCopiedHUDFormat
             : strings.savedHUDFormat
         QuickToolHUD.show(icon: "record.circle", message: reason ?? String(format: format, folder))
+        return copied
     }
 
     /// The configured folder when it still exists, otherwise the Desktop, with

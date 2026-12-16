@@ -560,6 +560,7 @@ if (( TEST )); then
         Sources/Vorssaint/Services/QuickTools/ScreenshotCapturePolicy.swift
         Sources/Vorssaint/Services/QuickTools/ScreenshotSmartAreaSupport.swift
         Sources/Vorssaint/Services/QuickTools/ScreenshotSupport.swift
+        Sources/Vorssaint/Services/QuickTools/CaptureClipboard.swift
         Sources/Vorssaint/Services/QuickTools/ScreenshotCanvasSupport.swift
         Sources/Vorssaint/Services/QuickTools/ScreenshotPixelSelection.swift
         Sources/Vorssaint/Services/QuickTools/ScreenshotImageImport.swift

@@ -72,6 +72,37 @@ enum CaptureToolbarTests {
                      "only a real swipe toward the edge sends the thumbnail away")
         suite.expect(RecorderSupport.floatingThumbnailDuration == 5,
                      "the thumbnail waits as long as the system's before saving")
+        suite.expect(RecorderSupport.thumbnailSavesAtOnce(copiesToClipboard: true, thumbnailIsUp: true,
+                                                          exported: true),
+                     "with copying on, a recording is saved and copied once its file is written, thumbnail or not")
+        suite.expect(!RecorderSupport.thumbnailSavesAtOnce(copiesToClipboard: false, thumbnailIsUp: true,
+                                                           exported: true),
+                     "with copying off, the thumbnail still decides when the recording is saved")
+        suite.expect(!RecorderSupport.thumbnailSavesAtOnce(copiesToClipboard: true, thumbnailIsUp: false,
+                                                           exported: true)
+                     && !RecorderSupport.thumbnailSavesAtOnce(copiesToClipboard: true, thumbnailIsUp: true,
+                                                              exported: false),
+                     "a thumbnail that has gone, or an export that failed, is left to save the usual way")
+
+        // A private pasteboard: the person's clipboard is neither read nor replaced.
+        let clipboard = NSPasteboard.withUniqueName()
+        defer { clipboard.releaseGlobally() }
+        let recording = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Screen Recording \(UUID().uuidString).mp4")
+        suite.expect(CaptureClipboard.copyFile(recording, to: clipboard)
+                     && (clipboard.readObjects(forClasses: [NSURL.self]) as? [URL])?.first?.path == recording.path,
+                     "a saved recording goes on the clipboard as its file")
+        let copiedAt = clipboard.changeCount
+        suite.expect(CaptureClipboard.withdraw(changeCount: copiedAt, from: clipboard)
+                     && (clipboard.pasteboardItems ?? []).isEmpty,
+                     "a recording thrown away after it was copied comes off the clipboard")
+        CaptureClipboard.copyFile(recording, to: clipboard)
+        let earlier = clipboard.changeCount
+        clipboard.clearContents()
+        clipboard.setString("copied since", forType: .string)
+        suite.expect(!CaptureClipboard.withdraw(changeCount: earlier, from: clipboard)
+                     && clipboard.string(forType: .string) == "copied since",
+                     "whatever was copied after the recording stays on the clipboard")
 
         // MARK: Save folder choices
 

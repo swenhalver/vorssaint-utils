@@ -8,8 +8,7 @@ import AppKit
 /// file itself.
 enum CaptureClipboard {
     @discardableResult
-    static func copyFile(_ url: URL) -> Bool {
-        let pasteboard = NSPasteboard.general
+    static func copyFile(_ url: URL, to pasteboard: NSPasteboard = .general) -> Bool {
         pasteboard.clearContents()
         guard pasteboard.writeObjects([url as NSURL]) else { return false }
         pasteboard.declareVorssaintSource()
@@ -21,5 +20,16 @@ enum CaptureClipboard {
     static func copyIfWanted(_ url: URL) -> Bool {
         guard ScreenshotSupport.capturesCopyToClipboard() else { return false }
         return copyFile(url)
+    }
+
+    /// Takes a copied file off the clipboard again, for when the file itself
+    /// is thrown away. `changeCount` is the clipboard's count right after
+    /// the copy: once anything else has been copied the count has moved on,
+    /// and what is there now is left alone.
+    @discardableResult
+    static func withdraw(changeCount: Int, from pasteboard: NSPasteboard = .general) -> Bool {
+        guard pasteboard.changeCount == changeCount else { return false }
+        pasteboard.clearContents()
+        return true
     }
 }
