@@ -765,6 +765,20 @@ enum RecorderSupport {
         copiesToClipboard && thumbnailIsUp && exported
     }
 
+    /// Whether the clipboard is promised the recording the moment Stop is
+    /// pressed, before its file exists. That is right for every recording
+    /// that will be saved and copied without another decision: one that
+    /// leaves a thumbnail, one saved straight away, and one cut short and
+    /// kept as captured. A recording that opens in the editor is not copied
+    /// until the editor is told to, and one that never started has nothing
+    /// to promise.
+    static func promisesClipboardOnStop(copiesToClipboard: Bool, recording: Bool, audioOnly: Bool,
+                                        cutShort: Bool, showsThumbnail: Bool,
+                                        opensEditor: Bool) -> Bool {
+        guard copiesToClipboard, recording, !audioOnly else { return false }
+        return cutShort || showsThumbnail || !opensEditor
+    }
+
     /// A two-finger swipe toward the screen edge sends the thumbnail away and
     /// saves at once. Small sideways drift while aiming a click must not.
     static let thumbnailSwipeDistance: CGFloat = 36

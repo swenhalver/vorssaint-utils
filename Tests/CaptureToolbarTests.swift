@@ -104,6 +104,153 @@ enum CaptureToolbarTests {
                      && clipboard.string(forType: .string) == "copied since",
                      "whatever was copied after the recording stays on the clipboard")
 
+        // MARK: The clipboard's promise of a recording still being written
+
+        func promised(copies: Bool = true, recording: Bool = true, audioOnly: Bool = false,
+                      cutShort: Bool = false, thumbnail: Bool = true, editor: Bool = false) -> Bool {
+            RecorderSupport.promisesClipboardOnStop(copiesToClipboard: copies, recording: recording,
+                                                    audioOnly: audioOnly, cutShort: cutShort,
+                                                    showsThumbnail: thumbnail, opensEditor: editor)
+        }
+        suite.expect(promised() && promised(thumbnail: false) && promised(editor: true),
+                     "a recording that will be saved and copied is promised to the clipboard when it stops")
+        suite.expect(!promised(copies: false) && !promised(recording: false) && !promised(audioOnly: true),
+                     "nothing is promised with copying off, before a recording started, or for sound alone")
+        suite.expect(!promised(thumbnail: false, editor: true)
+                     && promised(cutShort: true, thumbnail: false, editor: true),
+                     "a recording that opens in the editor is not promised, unless it was cut short and saved as it is")
+
+        /// Turns the main run loop, as the app's does, until `done` or the time is up.
+        func turn(upTo seconds: TimeInterval, until done: () -> Bool = { false }) {
+            let deadline = Date().addingTimeInterval(seconds)
+            while !done(), Date() < deadline {
+                RunLoop.current.run(mode: .default, before: min(deadline, Date().addingTimeInterval(0.02)))
+            }
+        }
+        /// What a paste reads, asked for the way another app asks: from
+        /// outside the main thread, which is left free to finish the file.
+        final class Paste: @unchecked Sendable {
+            private let lock = NSLock()
+            private var result: [URL]??
+            init(from board: NSPasteboard) {
+                Thread.detachNewThread { [self] in
+                    let urls = board.readObjects(forClasses: [NSURL.self],
+                                                 options: [.urlReadingFileURLsOnly: true]) as? [URL]
+                    lock.lock()
+                    result = .some(urls)
+                    lock.unlock()
+                }
+            }
+            var finished: Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                return result != nil
+            }
+            var paths: [String] {
+                lock.lock()
+                defer { lock.unlock() }
+                return ((result ?? nil) ?? []).map(\.path)
+            }
+        }
+        func files(on board: NSPasteboard) -> [String] {
+            ((board.readObjects(forClasses: [NSURL.self],
+                                options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []).map(\.path)
+        }
+        func isTransient(_ board: NSPasteboard) -> Bool {
+            ClipboardHistorySensitiveText.isTransient((board.types ?? []).map(\.rawValue))
+        }
+
+        do {
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let before = Date()
+            let promise = CaptureClipboardPromise(on: board, patience: 20)
+            let took = Date().timeIntervalSince(before)
+            suite.expect(promise != nil && took < 0.5,
+                         "promising a recording to the clipboard takes no time worth the name")
+            if let promise {
+                let types = board.types ?? []
+                suite.expect(types.contains(.fileURL)
+                             && types.contains(NSPasteboard.PasteboardType("NSFilenamesPboardType"))
+                             && board.canReadObject(forClasses: [NSURL.self],
+                                                    options: [.urlReadingFileURLsOnly: true]),
+                             "a promised recording is a copied file to every app that looks, before its file exists")
+                suite.expect(promise.isPending && promise.holdsClipboard,
+                             "looking at what is on the clipboard asks nothing of the promise")
+                suite.expect(isTransient(board),
+                             "a promise is marked as about to be replaced, so no clipboard history asks for it")
+                let paste = Paste(from: board)
+                turn(upTo: 0.4)
+                suite.expect(!paste.finished && promise.isPending,
+                             "a paste made before the file exists waits for it")
+                var kept = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { kept = promise.keep(recording) }
+                turn(upTo: 10) { paste.finished }
+                suite.expect(kept && paste.paths == [recording.path],
+                             "the waiting paste is given the finished file")
+                turn(upTo: 2) { !isTransient(board) }
+                suite.expect(!isTransient(board) && files(on: board) == [recording.path]
+                             && promise.holdsClipboard,
+                             "once the file exists the promise becomes the plain copied file")
+                promise.withdraw()
+                suite.expect((board.pasteboardItems ?? []).isEmpty,
+                             "a recording thrown away after its promise was kept comes off the clipboard")
+            }
+        }
+        do {
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            if let promise = CaptureClipboardPromise(on: board, patience: 20) {
+                board.clearContents()
+                board.setString("copied since", forType: .string)
+                suite.expect(!promise.holdsClipboard && !promise.keep(recording)
+                             && board.string(forType: .string) == "copied since" && files(on: board).isEmpty,
+                             "a file finished after something else was copied leaves that on the clipboard")
+                promise.withdraw()
+                promise.breakPromise()
+                suite.expect(board.string(forType: .string) == "copied since",
+                             "and so does throwing the recording away")
+            } else {
+                suite.expect(false, "a private clipboard takes a promise")
+            }
+        }
+        do {
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            if let promise = CaptureClipboardPromise(on: board, patience: 20) {
+                let paste = Paste(from: board)
+                turn(upTo: 0.2)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { promise.breakPromise() }
+                turn(upTo: 10) { paste.finished }
+                suite.expect(paste.finished && paste.paths.isEmpty && !promise.isPending,
+                             "a paste waiting on a recording that is thrown away gets nothing, at once")
+                turn(upTo: 2) { (board.pasteboardItems ?? []).isEmpty }
+                suite.expect((board.pasteboardItems ?? []).isEmpty,
+                             "a broken promise comes off the clipboard")
+                suite.expect(promise.keep(recording) && files(on: board) == [recording.path],
+                             "a recording saved another way after its export failed is still copied")
+            } else {
+                suite.expect(false, "a private clipboard takes a promise")
+            }
+        }
+        do {
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            if let promise = CaptureClipboardPromise(on: board, patience: 0.3) {
+                let asked = Date()
+                let paste = Paste(from: board)
+                turn(upTo: 10) { paste.finished }
+                let waited = Date().timeIntervalSince(asked)
+                suite.expect(paste.finished && paste.paths.isEmpty && waited >= 0.25 && waited < 5,
+                             "a paste is not kept waiting past the promise's patience")
+                suite.expect(promise.isPending && promise.holdsClipboard,
+                             "and the promise stands for a paste made later")
+                promise.breakPromise()
+            } else {
+                suite.expect(false, "a private clipboard takes a promise")
+            }
+        }
+
         // MARK: Save folder choices
 
         let home = "/Users/someone"
