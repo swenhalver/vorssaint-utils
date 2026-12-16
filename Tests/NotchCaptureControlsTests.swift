@@ -77,6 +77,26 @@ extension NotchPresentationRefreshContract {
         suite.expect(!bar.showingCommandBar && !bar.expanded && bar.commandBarClosings == 1,
                      "capture controls close a Command Bar open in the island")
         bar.endCaptureControls()
+        // Becoming key takes the keyboard from the app underneath, and one
+        // that floats palettes only while it holds the keyboard drops them
+        // behind every other window. A surface that reads its shortcuts from
+        // its event tap needs no key window, so the island waits until its
+        // controls are opened; without the tap it holds the keyboard as before.
+        let quiet = Service()
+        let tapped = CaptureOptions()
+        tapped.readsKeysWithoutFocus = true
+        quiet.presentCaptureControls(tapped, cancel: {})
+        suite.expect(quiet.panel?.isVisible == true && quiet.panel?.keyRequests == 0,
+                     "capture controls leave the keyboard with the app underneath while the surface reads its own keys")
+        quiet.expandCaptureControls()
+        suite.expect(quiet.panel?.keyRequests == 1,
+                     "opening the island's capture controls is what hands them the keyboard")
+        quiet.endCaptureControls()
+        let untapped = Service()
+        untapped.presentCaptureControls(CaptureOptions(), cancel: {})
+        suite.expect(untapped.panel?.keyRequests == 1,
+                     "capture controls hold the keyboard themselves when no tap reads the surface's keys")
+        untapped.endCaptureControls()
         NSEvent.monitorRemovals = 0
 
         let idle = begin()

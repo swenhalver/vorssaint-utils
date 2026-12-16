@@ -3068,6 +3068,35 @@ enum ScreenshotSupport {
         steppedByDefault != optionPressed
     }
 
+    /// Whether the capture surface reads a key press for itself while it is
+    /// up without holding key focus. The surface used to become the key
+    /// window, which takes the keyboard from the app underneath: its windows
+    /// lose key status, and an app that floats palettes only while it holds
+    /// the keyboard drops them behind everything else the moment a capture
+    /// opens (reported with a Photoshop plug-in's panel). The presses are
+    /// read from an event tap instead.
+    ///
+    /// A Vorssaint window that does hold the keyboard for the session (the
+    /// surface itself, the island's controls, the folder picker, a shortcut
+    /// being recorded) reads its own presses. Otherwise the surface takes
+    /// what would type into the app underneath, as it did while it was key,
+    /// and leaves alone every press that carries Command, Control or Option
+    /// and every function key: those are shortcuts of the system and of
+    /// other apps, this one's included, and none of the surface's own.
+    static func captureSurfaceTakesKey(keyCode: Int,
+                                       command: Bool,
+                                       control: Bool,
+                                       option: Bool,
+                                       keyboardHeldBySession: Bool) -> Bool {
+        guard !keyboardHeldBySession, !command, !control, !option else { return false }
+        return !captureSurfaceFunctionKeys.contains(keyCode)
+    }
+
+    private static let captureSurfaceFunctionKeys: Set<Int> = [
+        kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
+        kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20,
+    ]
+
     /// A few high-resolution mouse drivers put sub-notch movement only in
     /// the fixed-point wheel field. `NSEvent.scrollingDeltaY` rounds those
     /// packets to zero, which would make apparently random notches disappear.

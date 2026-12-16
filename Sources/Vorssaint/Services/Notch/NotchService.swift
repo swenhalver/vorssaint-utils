@@ -2394,7 +2394,10 @@ final class NotchService: ObservableObject {
         // comes back before they open.
         hoverState.close(pointerInside: windowHost?.containsHover(NSEvent.mouseLocation) == true)
         panel?.orderFrontRegardless()
-        panel?.makeKey()
+        // The compact controls have nothing to type into, and the surface
+        // reads its own shortcuts when it can. The island takes the keyboard
+        // from the app underneath only once its controls are opened.
+        if !options.readsKeysWithoutFocus { panel?.makeKey() }
         installCaptureControlsClickThrough()
         syncVisibleConsumers()
         closeCapture?()

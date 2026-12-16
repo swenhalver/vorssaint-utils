@@ -1649,6 +1649,67 @@ enum ScreenshotFeatureTests {
                 && selectionMethod("private func captureLive(").contains("retirePanels()")
                 && selectionMethod("private func finish(").contains("retirePanels()"),
                "a capture surface leaving the screen stops taking the mouse before its fade")
+        // A window that becomes key takes the keyboard from the app
+        // underneath, and opening a capture was reported to drop a Photoshop
+        // plug-in's panel behind every other window. Nothing else in a
+        // session reaches another app's windows, so the surface no longer
+        // takes the keyboard: it reads its shortcuts from an event tap and
+        // no window of the session becomes key on its own: not as it opens,
+        // not on a press, and not when it returns from the folder picker.
+        func takesKey(_ keyCode: Int, command: Bool = false, control: Bool = false,
+                      option: Bool = false, held: Bool = false) -> Bool {
+            ScreenshotSupport.captureSurfaceTakesKey(keyCode: keyCode, command: command, control: control,
+                                                     option: option, keyboardHeldBySession: held)
+        }
+        let surfaceKeys = [kVK_Escape, kVK_Return, kVK_ANSI_KeypadEnter, kVK_Space, kVK_ANSI_R, kVK_ANSI_S,
+                           kVK_ANSI_Z, kVK_ANSI_C, kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow,
+                           kVK_ANSI_Q, kVK_Tab, kVK_Delete]
+        suite.expect(surfaceKeys.allSatisfy { takesKey($0) },
+               "a capture surface without key focus takes its shortcuts and every other press that would type into the app underneath")
+        suite.expect(surfaceKeys.allSatisfy { !takesKey($0, command: true) && !takesKey($0, control: true)
+                         && !takesKey($0, option: true)
+                         && !takesKey($0, command: true, control: true, option: true) },
+               "a press with Command, Control or Option stays a shortcut of the system and of other apps")
+        suite.expect(![kVK_F1, kVK_F5, kVK_F12, kVK_F13, kVK_F20].contains { takesKey($0) },
+               "function keys are never the capture surface's")
+        suite.expect(surfaceKeys.allSatisfy { !takesKey($0, held: true) },
+               "a session window that holds the keyboard reads its own presses, not the tap")
+        let presentBodyOfSelection = selectionMethod("private func present(frozenImages:")
+        let presentLinesOfSelection = presentBodyOfSelection.components(separatedBy: "\n")
+        let tapLine = presentLinesOfSelection.firstIndex { $0.contains("installKeyTap()") } ?? -1
+        let readyLine = presentLinesOfSelection.firstIndex { $0.contains("onPresentationReady?()") } ?? -1
+        let frontLine = presentLinesOfSelection.firstIndex { $0.contains("orderFrontRegardless()") } ?? -1
+        let keyLine = presentLinesOfSelection.firstIndex { $0.contains("makeKey()") } ?? -1
+        suite.expect(tapLine >= 0 && tapLine < readyLine && readyLine < frontLine && keyLine > frontLine
+                && presentLinesOfSelection[keyLine - 1].trimmingCharacters(in: .whitespaces)
+                    == "if !readsKeysWithoutFocus, screenCaptureOptions?.controlsInNotch != true {"
+                && presentBodyOfSelection.contains("screenCaptureOptions?.readsKeysWithoutFocus = readsKeysWithoutFocus"),
+               "a capture surface opens without taking key focus, and tells the island so before it presents its controls")
+        suite.expect(selectionCode.components(separatedBy: "makeKey()").count == 3
+                && selectionMethod("private func addSaveLocation()")
+                    .contains("if !self.installKeyTap() { self.keyPanelUnderMouse()?.makeKey() }"),
+               "the capture surface takes key focus only where no tap can read its keys")
+        suite.expect(overlayPanelInit.components(separatedBy: "\n").contains("        becomesKeyOnlyIfNeeded = true"),
+               "a press on the capture surface does not make it the key window")
+        // A countdown and the folder picker run with the session still open
+        // and its surface gone. What is typed then belongs to the app it is
+        // typed into, so the tap leaves with the surface.
+        let tapStop = retireBody.range(of: "stopKeyTap()")?.lowerBound
+        suite.expect(tapStop != nil && retireSteps.first.map { tapStop! < $0 } == true
+                && selectionMethod("private func finish(").contains("stopKeyTap()")
+                && selectionCode.components(separatedBy: "deinit {").dropFirst().first?
+                    .components(separatedBy: "\n    }").first?.contains("keyTap?.stop()") == true,
+               "the capture surface gives the keyboard back whenever it leaves the screen")
+        // Secure input hides every key from a tap, so a surface that counted
+        // on one would be deaf: it holds the keyboard itself instead.
+        suite.expect(selectionMethod("private func installKeyTap()")
+                .contains("guard !IsSecureEventInputEnabled() else { return false }"),
+               "the capture surface does not count on a tap while secure input hides the keyboard from it")
+        let tappedKeyBody = selectionMethod("private func takesTappedKey(")
+        suite.expect(tappedKeyBody.contains("guard tappedKeysDown.remove(keyCode) != nil else { return false }")
+                && tappedKeyBody.contains("ScreenshotSupport.captureSurfaceTakesKey(")
+                && tappedKeyBody.contains("keyboardHeldBySession: keyboardIsHeldBySession"),
+               "the tap takes a release only for a press it took, and asks the shared rule about every press")
         // Both editors state a size the same way. The recorder wrote
         // "1960x1274" beside a screenshot editor that already read
         // "2940 \u{00D7} 1912 px", and the letter x is the tell.

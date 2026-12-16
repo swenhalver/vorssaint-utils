@@ -73,6 +73,7 @@ enum NotchPresentationRefreshContract {
     final class CaptureOptions: ObservableObject {
         enum Tool { case screenshot, text }
         @Published var selectedTool: Tool = .screenshot
+        var readsKeysWithoutFocus = false
         var hasFocusedControl = false
         var onSelectionProgressChange: ((Bool) -> Void)?
         var onCaptureControlsSurfaceChange: ((CGRect, CGFloat) -> Void)?

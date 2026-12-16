@@ -31,6 +31,9 @@ final class ScreenCaptureSelectionOptions: ObservableObject {
     /// text reads OCR only. Switching to QR still reads the code.
     let dedicatedTextCapture: Bool
     let controlsInNotch: Bool
+    /// The surface reads its shortcuts from an event tap, so no window has to
+    /// take the keyboard from the app underneath for them to work.
+    var readsKeysWithoutFocus = false
     var hasFocusedControl = false
     var onPresentationReady: (() -> Void)?
     var onSelectionProgressChange: ((Bool) -> Void)?

@@ -57,6 +57,10 @@ final class ScreenshotSelectionController {
     }
     private var keyMonitor: Any?
     private var globalKeyMonitor: Any?
+    /// Reads the session's keys while none of its windows holds the keyboard.
+    private var keyTap: EventTap?
+    /// Presses the tap took, so that only their releases are taken as well.
+    private var tappedKeysDown = Set<Int>()
     private var completion: ((Outcome) -> Void)?
     private var freeze: Bool
     private var includePointer: Bool
@@ -413,13 +417,23 @@ final class ScreenshotSelectionController {
             return
         }
         installKeyMonitor()
+        // The surface reads its keys from a tap and takes the keyboard from
+        // nobody: the app underneath keeps its key window, so whatever it
+        // floats only while it holds the keyboard stays where it is. The
+        // island learns of it before it presents its controls.
+        let readsKeysWithoutFocus = installKeyTap()
+        screenCaptureOptions?.readsKeysWithoutFocus = readsKeysWithoutFocus
         // Give key ownership to only one destination. Opening and immediately
         // resigning a full-screen key panel can flash the surrounding chrome.
         screenCaptureOptions?.onPresentationReady?()
         guard !finished else { return }
         CaptureTiming.mark("panels built")
         panels.forEach { $0.orderFrontRegardless() }
-        if screenCaptureOptions?.controlsInNotch != true { keyPanelUnderMouse()?.makeKey() }
+        // Without Accessibility there is no tap, and the surface holds the
+        // keyboard the only way left to it.
+        if !readsKeysWithoutFocus, screenCaptureOptions?.controlsInNotch != true {
+            keyPanelUnderMouse()?.makeKey()
+        }
         CaptureTiming.mark("ordered front")
         if isPickingColor
             || UserDefaults.standard.bool(forKey: DefaultsKey.screenshotLoupeStartsOn) {
@@ -664,7 +678,8 @@ final class ScreenshotSelectionController {
                 panel.orderFrontRegardless()
                 panel.overlayView.refreshForPresentation()
             }
-            self.keyPanelUnderMouse()?.makeKey()
+            // The surface is back, and reads its keys as it did before.
+            if !self.installKeyTap() { self.keyPanelUnderMouse()?.makeKey() }
             BackgroundCursor.setAllowed(true)
         }
     }
@@ -753,56 +768,128 @@ final class ScreenshotSelectionController {
                 if self.screenCaptureOptions?.hasFocusedControl == true,
                    event.keyCode != UInt16(kVK_Escape), !movesSelection { return event }
             }
-            if event.type == .keyUp {
-                guard event.keyCode == UInt16(kVK_Space), self.spaceIsDown else { return event }
-                self.spaceIsDown = false
-                return nil
-            }
-            switch Int(event.keyCode) {
-            case kVK_Escape:
-                // An open Options menu closes first, as a menu does.
-                if self.screenCaptureOptions?.showsOptions == true {
-                    self.screenCaptureOptions?.showsOptions = false
-                } else {
-                    self.finish(.cancelled)
-                }
-            case kVK_Return, kVK_ANSI_KeypadEnter:
-                // Window mode takes the window the pointer last showed.
-                if self.captureTarget == .window {
-                    self.confirmWindowFromKeyboard()
-                    break
-                }
-                self.confirmSelectionWithKeyboard()
-            case kVK_Space:
-                if let panel = self.panelUnderMouse(), panel.overlayView.isDragging {
-                    // Holding Space moves the in-progress selection.
-                    self.spaceIsDown = true
-                } else { return event }
-            case _ where Self.isRepeatRegionKey(event):
-                self.repeatLastRegion()
-            case _ where self.selectCaptureTool(for: event):
-                break
-            case _ where Self.isScrollingCaptureKey(event):
-                self.toggleScrollingCapture()
-            case _ where Self.isLoupeKey(event):
-                self.toggleLoupe()
-            case _ where Self.isCopyColorKey(event):
-                guard self.loupeAcceptsKeyboardActions else { return event }
-                self.copyLoupeColor()
-            case _ where Self.isNudgeKey(event):
-                guard self.loupeAcceptsKeyboardActions else { return event }
-                self.nudgePointer(keyCode: Int(event.keyCode),
-                                  fast: event.modifierFlags.contains(.shift))
-            default:
-                return event
-            }
-            return nil
+            return self.readsKey(event) ? nil : event
         }
         globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             // Escape in the folder picker closes only the picker.
             guard event.keyCode == UInt16(kVK_Escape), self?.locationPanel == nil else { return }
             self?.finish(.cancelled)
         }
+    }
+
+    /// One press or release offered to the session, from a window of its own
+    /// that holds the keyboard or from the tap. False when it is none of the
+    /// session's shortcuts.
+    private func readsKey(_ event: NSEvent) -> Bool {
+        if event.type == .keyUp {
+            guard event.keyCode == UInt16(kVK_Space), spaceIsDown else { return false }
+            spaceIsDown = false
+            return true
+        }
+        switch Int(event.keyCode) {
+        case kVK_Escape:
+            // An open Options menu closes first, as a menu does.
+            if screenCaptureOptions?.showsOptions == true {
+                screenCaptureOptions?.showsOptions = false
+            } else {
+                finish(.cancelled)
+            }
+        case kVK_Return, kVK_ANSI_KeypadEnter:
+            // Window mode takes the window the pointer last showed.
+            if captureTarget == .window {
+                confirmWindowFromKeyboard()
+                break
+            }
+            confirmSelectionWithKeyboard()
+        case kVK_Space:
+            if let panel = panelUnderMouse(), panel.overlayView.isDragging {
+                // Holding Space moves the in-progress selection.
+                spaceIsDown = true
+            } else { return false }
+        case _ where Self.isRepeatRegionKey(event):
+            repeatLastRegion()
+        case _ where selectCaptureTool(for: event):
+            break
+        case _ where Self.isScrollingCaptureKey(event):
+            toggleScrollingCapture()
+        case _ where Self.isLoupeKey(event):
+            toggleLoupe()
+        case _ where Self.isCopyColorKey(event):
+            guard loupeAcceptsKeyboardActions else { return false }
+            copyLoupeColor()
+        case _ where Self.isNudgeKey(event):
+            guard loupeAcceptsKeyboardActions else { return false }
+            nudgePointer(keyCode: Int(event.keyCode),
+                         fast: event.modifierFlags.contains(.shift))
+        default:
+            return false
+        }
+        return true
+    }
+
+    /// The session's keys while none of its windows holds the keyboard, which
+    /// is how a session opens: becoming key takes the keyboard from the app
+    /// underneath, and an app that floats palettes only while it holds the
+    /// keyboard then drops them behind every other window. False without
+    /// Accessibility, which a tap that can take a press needs, and while
+    /// secure input is on, when the system shows no tap a single key.
+    private func installKeyTap() -> Bool {
+        guard keyTap == nil else { return true }
+        guard !IsSecureEventInputEnabled() else { return false }
+        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
+            | CGEventMask(1 << CGEventType.keyUp.rawValue)
+        let tap = EventTap(
+            mask: mask,
+            handler: { [weak self] type, event in
+                guard let self, self.takesTappedKey(type: type, event: event) else {
+                    return Unmanaged.passUnretained(event)
+                }
+                return nil
+            },
+            // One session owns it, and `finish` stops it.
+            rearm: { true })
+        guard tap.install() else { return false }
+        keyTap = tap
+        return true
+    }
+
+    private func stopKeyTap() {
+        keyTap?.stop()
+        keyTap = nil
+        tappedKeysDown.removeAll()
+    }
+
+    /// A window of the session's own that holds the keyboard reads its keys
+    /// through the local monitor, with the rules that window needs.
+    private var keyboardIsHeldBySession: Bool {
+        if locationPanel != nil || ShortcutCapture.isCapturing { return true }
+        guard let keyWindow = NSApp.keyWindow else { return false }
+        return keyWindow is ScreenshotOverlayPanel
+            || (screenCaptureOptions?.controlsInNotch == true
+                && keyWindow === NotchService.shared.presentationWindow)
+    }
+
+    private func takesTappedKey(type: CGEventType, event cgEvent: CGEvent) -> Bool {
+        guard !finished, type == .keyDown || type == .keyUp else { return false }
+        let keyCode = Int(cgEvent.getIntegerValueField(.keyboardEventKeycode))
+        if type == .keyUp {
+            // Only the release of a press the surface took: any other
+            // belongs to the app that saw the press.
+            guard tappedKeysDown.remove(keyCode) != nil else { return false }
+        } else {
+            let flags = cgEvent.flags
+            guard ScreenshotSupport.captureSurfaceTakesKey(
+                keyCode: keyCode,
+                command: flags.contains(.maskCommand),
+                control: flags.contains(.maskControl),
+                option: flags.contains(.maskAlternate),
+                keyboardHeldBySession: keyboardIsHeldBySession) else { return false }
+            tappedKeysDown.insert(keyCode)
+        }
+        // A press that is none of the session's shortcuts ends here, as it
+        // did while the surface was the key window.
+        if let event = NSEvent(cgEvent: cgEvent) { _ = readsKey(event) }
+        return true
     }
 
     private func selectCaptureTool(for event: NSEvent) -> Bool {
@@ -1230,6 +1317,10 @@ final class ScreenshotSelectionController {
     /// reaches the window server only with the next commit, too late for a
     /// panel already fading, so the flush sends it before the panels leave.
     private func retirePanels() {
+        // The keyboard goes back with the screen: a countdown or the folder
+        // picker runs with the session still open, and what is typed
+        // meanwhile belongs to the app it is typed into.
+        stopKeyTap()
         panels.forEach { $0.ignoresMouseEvents = true }
         CATransaction.flush()
         panels.forEach { $0.orderOut(nil) }
@@ -1245,6 +1336,8 @@ final class ScreenshotSelectionController {
             Self.isSessionOnScreen = false
             if Self.activeSession === self { Self.activeSession = nil }
         }
+        // A tap left in the event chain would keep taking the keyboard.
+        keyTap?.stop()
     }
 
     private func finish(_ outcome: Outcome) {
@@ -1265,6 +1358,7 @@ final class ScreenshotSelectionController {
             NSEvent.removeMonitor(globalKeyMonitor)
             self.globalKeyMonitor = nil
         }
+        stopKeyTap()
         // A gesture can still have events on the way, so the surfaces are made
         // inert before they leave the screen: whatever arrives after this
         // point finds nothing left to act on.
@@ -1404,6 +1498,10 @@ private final class ScreenshotOverlayPanel: OverlayPanel {
         level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()))
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         hidesOnDeactivate = false
+        // A press on the surface draws an area or picks a window. It must not
+        // also make the panel key: that takes the keyboard from the app
+        // underneath, whose floating palettes then fall behind other windows.
+        becomesKeyOnlyIfNeeded = true
         acceptsMouseMovedEvents = true
         // Live, the panel is clear, and with the controls in Dynamic Island it
         // draws nothing over the desktop until a drag starts. Left at its
