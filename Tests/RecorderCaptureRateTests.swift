@@ -187,26 +187,21 @@ enum RecorderCaptureRateTests {
                 suite.expect(failure == nil, "the \(name) \(label) exports: \(String(describing: failure))")
                 guard failure == nil else { continue }
 
-                // Drawn frames fill every slot of the rate. A recording with
-                // nothing drawn on it is saved with the frames it holds, and
-                // with its last one again in the slots that close a file
-                // which rested to its end.
+                // A recording is saved with the frames it holds, and with
+                // its last one again in the slots that close a file which
+                // rested to its end. One with frames drawn on it is too:
+                // where the screen rested and what is drawn did not change,
+                // the frame before is shown for longer instead of being
+                // drawn and encoded again.
                 let times = try await RecorderExportEncoderTests.storedTimes(output).sorted()
                 let spacing = 1.0 / Double(scenario.rate)
                 let gaps = zip(times, times.dropFirst()).map { $1 - $0 }
-                if name == "composed" {
-                    let expected = Int((scenario.seconds * Double(scenario.rate)).rounded())
-                    suite.expect(times.count == expected && gaps.allSatisfy { abs($0 - spacing) < 0.002 },
-                                 "the \(name) \(label) is saved at \(scenario.rate) frames a second: "
-                                     + "\(times.count) frames for \(expected)")
-                } else {
-                    let slots = Int64((scenario.seconds * Double(scenario.rate)).rounded())
-                    let held = scenario.slots.count + RecorderExporter.repeatedFrames(
-                        after: Int64(scenario.slots.last ?? 0), before: slots, of: slots).count
-                    suite.expect((held...held + 1).contains(times.count) && gaps.allSatisfy { $0 > spacing - 0.002 },
-                                 "the \(name) \(label) is saved with the frames it holds, none closer than "
-                                     + "its rate allows: \(times.count) frames for \(held)")
-                }
+                let slots = Int64((scenario.seconds * Double(scenario.rate)).rounded())
+                let held = scenario.slots.count + RecorderExporter.repeatedFrames(
+                    after: Int64(scenario.slots.last ?? 0), before: slots, of: slots).count
+                suite.expect((held...held + 1).contains(times.count) && gaps.allSatisfy { $0 > spacing - 0.002 },
+                             "the \(name) \(label) is saved with the frames it holds, none closer than "
+                                 + "its rate allows: \(times.count) frames for \(held)")
 
                 let shown = frames(shownIn: try await RecorderExportEncoderTests.shownLevels(output))
                 suite.expect(shown.count == scenario.slots.count && shown.inOrder,

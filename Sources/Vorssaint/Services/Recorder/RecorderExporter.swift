@@ -254,6 +254,9 @@ final class RecorderExporter {
             ?? sharingPlan?.size
             ?? RecorderSupport.outputSize(source: RecorderSupport.evenSize(sourceSize),
                                           quality: document.resolvedQuality)
+        // Frames that repeat the one before them are neither drawn nor
+        // encoded: see `RecorderHeldFrames`.
+        let heldFrames = RecorderHeldFrames(frameRate: outputFrameRate)
         guard let composition = await RecorderComposer.videoComposition(
             track: timelineVideo,
             asset: timeline,
@@ -262,7 +265,8 @@ final class RecorderExporter {
             composer: composer,
             sourceSize: sourceSize,
             outputSize: outputSize,
-            playbackSpeed: document.exportTiming.speed)
+            playbackSpeed: document.exportTiming.speed,
+            heldFrames: heldFrames)
         else { return .readFailed }
 
         guard let reader = try? AVAssetReader(asset: timeline),
@@ -347,7 +351,13 @@ final class RecorderExporter {
         let counter = FrameCounter()
         let frameProgress = ProgressThrottle(progress)
         let picture = SteadyEnding(timeline: timelineDuration, frameRate: outputFrameRate) {
-            videoOutput.copyNextSampleBuffer()
+            while let frame = videoOutput.copyNextSampleBuffer() {
+                guard heldFrames.take(CMSampleBufferGetPresentationTimeStamp(frame)) else { return frame }
+                // Left out of the file, and still a place the export is past.
+                let done = counter.increment()
+                frameProgress.report(min(0.9, Double(done) / Double(expectedFrames) * 0.9))
+            }
+            return nil
         } readToTheEnd: {
             reader.status == .reading || reader.status == .completed
         }
