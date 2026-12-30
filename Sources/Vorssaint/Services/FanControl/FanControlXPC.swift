@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Vorssaint
 
 import Foundation
-#if VORSSAINT_DEVELOPMENT
+#if VORSSAINT_DEVELOPMENT || VORSSAINT_LOCAL_SIGNING
 import Security
 import CryptoKit
 #endif
@@ -19,8 +19,12 @@ enum FanControlIdentifiers {
     static let helperID = "\(appBundleID).fan-control"
     static let plistName = "\(helperID).plist"
 
+    // build.sh sets VORSSAINT_LOCAL_SIGNING when it signs a release build with
+    // the local self-signed identity, which has no team ID. Those builds pin
+    // the exact certificate that signed them, as Developer builds do; without
+    // one (an ad-hoc signature) the all-zero hash matches nothing.
     static var appCodeRequirement: String {
-        #if VORSSAINT_DEVELOPMENT
+        #if VORSSAINT_DEVELOPMENT || VORSSAINT_LOCAL_SIGNING
         guard let hash = self.currentLeafCertificateSHA1() else {
             return "identifier \"\(appBundleID)\" and certificate leaf = H\"0000000000000000000000000000000000000000\""
         }
@@ -31,7 +35,7 @@ enum FanControlIdentifiers {
     }
 
     static var helperCodeRequirement: String {
-        #if VORSSAINT_DEVELOPMENT
+        #if VORSSAINT_DEVELOPMENT || VORSSAINT_LOCAL_SIGNING
         guard let hash = self.currentLeafCertificateSHA1() else {
             return "identifier \"\(helperID)\" and certificate leaf = H\"0000000000000000000000000000000000000000\""
         }
@@ -41,7 +45,7 @@ enum FanControlIdentifiers {
         #endif
     }
 
-    #if VORSSAINT_DEVELOPMENT
+    #if VORSSAINT_DEVELOPMENT || VORSSAINT_LOCAL_SIGNING
     private static func currentLeafCertificateSHA1() -> String? {
         var dynamicCode: SecCode?
         guard SecCodeCopySelf([], &dynamicCode) == errSecSuccess,
