@@ -393,14 +393,16 @@ enum ScreenshotSelectionRefreshContract {
         if case .cancelled? = scrollStopped.outcome { staysCancelled = true }
         suite.expect(staysCancelled, "a cancelled scrolling countdown starts nothing")
 
-        // Markup, text and QR keep the wait they always had.
+        // Only the timer button waits, whatever Settings holds.
         for action in [CaptureToolbarAction.markup, .text, .qr] {
             let oneClick = chooser(.screenshot, .portion)
             oneClick.performToolbarAction(action)
             let recording = chooser(.recording, .portion)
             recording.performToolbarAction(action)
-            suite.expect(waits(oneClick) == [3] && recording.screenCaptureOptions?.toolbarDelay == 0,
-                         "\(action) follows the Settings delay for screenshots only")
+            await settle(oneClick)
+            suite.expect(oneClick.finished && waits(oneClick).isEmpty
+                         && recording.screenCaptureOptions?.toolbarDelay == 0,
+                         "\(action) starts at once with a delay set in Settings")
         }
         ScreenshotCaptureEngine.requests = []
     }

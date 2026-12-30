@@ -702,19 +702,19 @@ final class ScreenshotSelectionController {
             if !confirmFromToolbar(after: seconds) { NSSound.beep() }
         case .markup:
             screenCaptureOptions?.markupRequested = true
-            if !confirmFromToolbar(after: settingsDelay) {
+            if !confirmFromToolbar() {
                 screenCaptureOptions?.markupRequested = false
                 NSSound.beep()
             }
         case .text:
             screenCaptureOptions?.textRequested = true
-            if !confirmFromToolbar(after: settingsDelay) {
+            if !confirmFromToolbar() {
                 screenCaptureOptions?.textRequested = false
                 NSSound.beep()
             }
         case .qr:
             screenCaptureOptions?.qrRequested = true
-            if !confirmFromToolbar(after: settingsDelay) {
+            if !confirmFromToolbar() {
                 screenCaptureOptions?.qrRequested = false
                 NSSound.beep()
             }
@@ -723,7 +723,7 @@ final class ScreenshotSelectionController {
 
     /// The toolbar's big button, and Markup: the area being adjusted, the
     /// screen the toolbar is on, or the window last pointed at. The timer
-    /// button passes its seconds, and Markup, text and QR the Settings delay.
+    /// button passes its seconds; everything else on the toolbar starts at once.
     private func confirmFromToolbar(after seconds: Int = 0) -> Bool {
         guard acceptsCaptureInput, !isPickingColor,
               !panels.contains(where: { $0.overlayView.isDragging }) else { return false }
