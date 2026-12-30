@@ -319,6 +319,44 @@ enum CaptureToolbarTests {
                      && ScreenCaptureTarget.remembered(for: .screenshot, stored: stored(nil)) == .portion,
                      "the toolbar reopens on the last valid mode of each tool")
 
+        // MARK: Timer button
+
+        suite.expect(CaptureTimer.choices == [3, 5, 10]
+                     && CaptureTimer.seconds(stored: 5, last: 10) == 5
+                     && CaptureTimer.seconds(stored: 0, last: 10) == 10
+                     && CaptureTimer.seconds(stored: 0, last: 0) == 3
+                     && CaptureTimer.seconds(stored: 7, last: -1) == 3,
+                     "the timer button always shows a time it can wait")
+        let timerSuite = "com.vorssaint.tests.capture-timer." + UUID().uuidString
+        let timers = UserDefaults(suiteName: timerSuite)!
+        defer { timers.removePersistentDomain(forName: timerSuite) }
+        for (tool, stored, last) in [
+            (ScreenCaptureTool.screenshot, DefaultsKey.screenshotDelay, DefaultsKey.screenshotLastDelay),
+            (.scrolling, DefaultsKey.screenshotDelay, DefaultsKey.screenshotLastDelay),
+            (.recording, DefaultsKey.recorderCountdown, DefaultsKey.recorderLastCountdown)
+        ] {
+            func shown() -> Int {
+                CaptureTimer.seconds(stored: timers.integer(forKey: stored), last: timers.integer(forKey: last))
+            }
+            timers.set(0, forKey: stored)
+            CaptureTimer.choose(10, for: tool, in: timers)
+            suite.expect(shown() == 10 && timers.integer(forKey: stored) == 0,
+                         "a time picked on the \(tool) toolbar leaves Off in Settings alone")
+            timers.set(3, forKey: stored)
+            CaptureTimer.choose(5, for: tool, in: timers)
+            suite.expect(shown() == 5 && timers.integer(forKey: stored) == 5,
+                         "a time picked on the \(tool) toolbar is the one Settings shows")
+            CaptureTimer.choose(0, for: tool, in: timers)
+            suite.expect(shown() == 5 && timers.integer(forKey: stored) == 5, "the toolbar has no Off to pick")
+            timers.set(0, forKey: last)
+            timers.set(0, forKey: stored)
+            CaptureTimer.settingChanged(from: 10, to: 0, for: tool, in: timers)
+            suite.expect(shown() == 10, "turning the setting off keeps its time on the timer button")
+        }
+        suite.expect([DefaultsKey.screenshotLastDelay, DefaultsKey.recorderLastCountdown].allSatisfy {
+            Defaults.registeredDefaults[$0] as? Int == 3 && SettingsBackupSupport.exportKeys().contains($0)
+        }, "the timer button starts at three seconds and its time travels with a settings backup")
+
         // MARK: Toolbar placement
 
         let display = CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -417,7 +455,7 @@ enum CaptureToolbarTests {
         for language in AppLanguage.allCases {
             let strings = FeatureStrings.captureToolbar(language)
             let values = Mirror(reflecting: strings).children.compactMap { $0.value as? String }
-            suite.expect(values.count == 24 && values.allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty },
+            suite.expect(values.count == 25 && values.allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty },
                          "\(language.rawValue): every toolbar string is translated")
             suite.expect(values.allSatisfy { !$0.contains("\u{2014}") && !$0.contains("...") },
                          "\(language.rawValue): toolbar strings follow the punctuation rules")

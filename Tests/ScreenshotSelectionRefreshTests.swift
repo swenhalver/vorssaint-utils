@@ -53,6 +53,8 @@ enum ScreenshotSelectionRefreshContract {
         var windows: [ScreenshotSupport.PickableWindow] = []
         var fullScreenHost = Host()
         var isCapturePending = false
+        var adjustedSelection: CGRect?
+        var lastWindowPick: (windowID: CGWindowID?, frame: CGRect)?
         var isDragging = false
         var loupeImage: CGImage?
         var dragOrigin: CGPoint?
@@ -151,8 +153,16 @@ enum ScreenshotSelectionRefreshContract {
         typealias ScreenshotOverlayPanel = ScreenshotSelectionRefreshContract.ScreenshotOverlayPanel
         typealias RecorderSupport = ScreenshotSelectionRefreshContract.RecorderSupport
         typealias QuickToolsSupport = ScreenshotSelectionRefreshContract.QuickToolsSupport
+        typealias CaptureToolbarAction = ScreenshotSelectionRefreshContract.CaptureToolbarAction
+        typealias NSSound = ScreenshotSelectionRefreshContract.Sound
         enum Mode { case image, geometry, color }
-        func confirmAdjustedSelection() -> Bool { false }
+        var captureTarget = ScreenCaptureTarget.portion
+        func addSaveLocation() {}
+        func confirmAdjustedSelection() -> Bool {
+            guard acceptsCaptureInput, let rect = panels[0].overlayView.adjustedSelection else { return false }
+            confirmRegion(rect, on: panels[0])
+            return true
+        }
         struct Capture {
             let image: CGImage
             let scale: CGFloat
@@ -166,6 +176,9 @@ enum ScreenshotSelectionRefreshContract {
         let baseMode = Mode.image
         var isPickingColor: Bool { activeMode == .color }
         final class Options {
+            var controlsInNotch = false
+            var timerSeconds = 0
+            var markupRequested = false, textRequested = false, qrRequested = false
             var offersRepeatLastRegion = false
             var onSelectionProgressChange: ((Bool) -> Void)?
             var availableTools = ScreenCaptureTool.allCases
@@ -233,7 +246,11 @@ enum ScreenshotSelectionRefreshContract {
             finished = true
         }
         var liveDelays: [Int] = []
-        func countDown(_ seconds: Int) async -> Bool { !finished }
+        var countdowns: [Int] = []
+        func countDown(_ seconds: Int) async -> Bool {
+            countdowns.append(seconds)
+            return !finished
+        }
         func captureLive(
             displayID: CGDirectDisplayID, pixelRect: CGRect?, scale: CGFloat, anchorRect: CGRect,
             delay: Int = 0
@@ -243,6 +260,10 @@ enum ScreenshotSelectionRefreshContract {
         }
     }
 
+    enum Sound {
+        static var beeps = 0
+        static func beep() { beeps += 1 }
+    }
     enum QuickToolsSupport {
         static var sampledPoint: CGPoint?
         static func sampledColor(in image: CGImage, x: Int, y: Int) -> NSColor? {
@@ -261,6 +282,127 @@ enum ScreenshotSelectionRefreshContract {
             RunLoop.main.run(until: Date().addingTimeInterval(0.005))
         }
         suite.expect(completed, "capture selection refresh contracts finish without UI")
+    }
+    /// The toolbar's Capture, timer and one-click buttons over a stored delay.
+    @MainActor static func toolbarTimerChecks(_ suite: TestSuite) async {
+        ReviewDefaults.current.delay = 3
+        defer { ReviewDefaults.current.delay = 0 }
+        let area = CGRect(x: 0, y: 0, width: 20, height: 20)
+        func chooser(_ tool: ScreenCaptureTool, _ target: ScreenCaptureTarget) -> Chooser {
+            let c = Chooser(tool)
+            c.captureTarget = target
+            c.panels[0].overlayView.adjustedSelection = target == .portion ? area : nil
+            c.panels[0].overlayView.lastWindowPick = target == .window ? (31, area) : nil
+            return c
+        }
+        /// The waits a capture ran, by whichever path it was taken.
+        func waits(_ c: Chooser) -> [Int] { c.liveDelays.filter { $0 > 0 } + c.countdowns }
+        /// Some captures also wait for the countdown to leave the screen.
+        func settle(_ c: Chooser) async {
+            for _ in 0..<200 where !c.finished { try? await Task.sleep(nanoseconds: 10_000_000) }
+        }
+
+        for target in ScreenCaptureTarget.allCases {
+            let now = chooser(.screenshot, target)
+            now.performToolbarAction(.confirm)
+            await drain()
+            let later = chooser(.screenshot, target)
+            later.performToolbarAction(.confirmTimed(5))
+            await settle(later)
+            suite.expect(now.finished && waits(now).isEmpty,
+                         "Capture takes the \(target) at once with a delay stored in Settings")
+            suite.expect(later.finished && waits(later) == [5],
+                         "the timer button takes the \(target) after the seconds it shows")
+        }
+        let key = chooser(.screenshot, .screen)
+        key.confirmSelectionWithKeyboard()
+        let dragged = chooser(.screenshot, .portion)
+        dragged.confirmRegion(area, on: dragged.panels[0])
+        let clicked = chooser(.screenshot, .window)
+        clicked.confirmWindow(31, frame: area, on: clicked.panels[0])
+        let display = chooser(.screenshot, .screen)
+        display.confirmScreen(on: display.panels[0])
+        await drain()
+        for (c, pick) in [(key, "Return"), (dragged, "a dragged area"), (clicked, "a clicked window"),
+                          (display, "a clicked screen")] {
+            suite.expect(c.finished && waits(c).isEmpty, "\(pick) never waits while the toolbar is up")
+        }
+
+        // Nothing to take yet: the click is refused and its timer goes with it.
+        for target in [ScreenCaptureTarget.portion, .window] {
+            let refused = chooser(.screenshot, target)
+            refused.panels[0].overlayView.adjustedSelection = nil
+            refused.panels[0].overlayView.lastWindowPick = nil
+            let beeps = Sound.beeps
+            refused.performToolbarAction(.confirmTimed(5))
+            suite.expect(!refused.finished && Sound.beeps == beeps + 1
+                         && refused.screenCaptureOptions?.timerSeconds == 0,
+                         "the timer button refuses a missing \(target) as Capture does")
+            refused.confirmRegion(area, on: refused.panels[0])
+            suite.expect(refused.finished && waits(refused).isEmpty,
+                         "an area picked after a refused timer click is taken at once")
+        }
+        let blocked = chooser(.screenshot, .screen)
+        blocked.sourceRefreshPending = true
+        blocked.performToolbarAction(.confirmTimed(5))
+        suite.expect(blocked.outcome == nil && blocked.screenCaptureOptions?.timerSeconds == 0,
+                     "a click while the picture is being replaced leaves no timer behind")
+
+        let timed = chooser(.screenshot, .portion)
+        timed.performToolbarAction(.confirmTimed(10))
+        let next = chooser(.screenshot, .portion)
+        next.performToolbarAction(.confirm)
+        suite.expect(waits(timed) == [10] && waits(next).isEmpty, "one session's timer never reaches the next")
+
+        // The recorder counts down itself, from what the session hands over.
+        for (action, seconds) in [(CaptureToolbarAction.confirm, 0), (.confirmTimed(5), 5)] {
+            for target in [ScreenCaptureTarget.screen, .portion] {
+                let recording = chooser(.recording, target)
+                recording.performToolbarAction(action)
+                var isRegion = false
+                if case .region? = recording.outcome { isRegion = true }
+                suite.expect(isRegion && recording.countdowns.isEmpty
+                             && recording.screenCaptureOptions?.toolbarDelay == seconds,
+                             "recording the \(target) hands the recorder \(seconds) seconds")
+            }
+        }
+        let island = Chooser(.recording)
+        island.screenCaptureOptions?.controlsInNotch = true
+        suite.expect(island.screenCaptureOptions?.toolbarDelay == nil,
+                     "a recording started from Dynamic Island leaves its countdown to Settings")
+
+        let scrollNow = chooser(.scrolling, .portion)
+        scrollNow.performToolbarAction(.confirm)
+        suite.expect(scrollNow.finished && scrollNow.countdowns.isEmpty,
+                     "Capture starts a scrolling capture at once")
+        let scrollLater = chooser(.scrolling, .portion)
+        scrollLater.performToolbarAction(.confirmTimed(5))
+        suite.expect(!scrollLater.finished && scrollLater.panelsRetired
+                     && scrollLater.panels.allSatisfy { $0.overlayView.isCapturePending },
+                     "a timed scrolling capture clears the screen and waits")
+        await settle(scrollLater)
+        if case .scrollingRegion(let region)? = scrollLater.outcome {
+            suite.expect(region.viewRect == area && scrollLater.countdowns == [5],
+                         "then scrolls the area that was picked")
+        } else { suite.expect(false, "a timed scrolling capture reaches the stitcher") }
+        let scrollStopped = chooser(.scrolling, .portion)
+        scrollStopped.performToolbarAction(.confirmTimed(5))
+        scrollStopped.finish(.cancelled)
+        await drain()
+        var staysCancelled = false
+        if case .cancelled? = scrollStopped.outcome { staysCancelled = true }
+        suite.expect(staysCancelled, "a cancelled scrolling countdown starts nothing")
+
+        // Markup, text and QR keep the wait they always had.
+        for action in [CaptureToolbarAction.markup, .text, .qr] {
+            let oneClick = chooser(.screenshot, .portion)
+            oneClick.performToolbarAction(action)
+            let recording = chooser(.recording, .portion)
+            recording.performToolbarAction(action)
+            suite.expect(waits(oneClick) == [3] && recording.screenCaptureOptions?.toolbarDelay == 0,
+                         "\(action) follows the Settings delay for screenshots only")
+        }
+        ScreenshotCaptureEngine.requests = []
     }
     @MainActor static func drain() async { for _ in 0..<20 { await Task.yield() } }
     @MainActor static func checks(_ suite: TestSuite) async {
@@ -389,18 +531,23 @@ enum ScreenshotSelectionRefreshContract {
         scrolling.captureFullScreenFromControl(on: scrolling.panels[0])
         expect(scrolling.outcome == nil,
                "scrolling capture keeps its region workflow instead of taking a full-screen capture")
-        // The screenshot timer runs after the pick and photographs the screen
-        // live then, even over a frozen surface; without one the frozen
-        // picture is used as before.
+        await toolbarTimerChecks(suite)
+        // Where Dynamic Island holds the controls, the Settings delay runs
+        // after the pick and photographs the screen live then, even over a
+        // frozen surface; without one the frozen picture is used as before.
         ReviewDefaults.current.delay = 3
         let timedArea = Chooser(.screenshot)
+        timedArea.screenCaptureOptions?.controlsInNotch = true
         timedArea.confirmRegion(CGRect(x: 0, y: 0, width: 20, height: 20), on: timedArea.panels[0])
         let timedScreen = Chooser(.screenshot)
+        timedScreen.screenCaptureOptions?.controlsInNotch = true
         timedScreen.captureFullScreenFromControl(on: timedScreen.panels[0])
         let timedRecording = Chooser(.recording)
+        timedRecording.screenCaptureOptions?.controlsInNotch = true
         timedRecording.confirmRegion(CGRect(x: 0, y: 0, width: 20, height: 20), on: timedRecording.panels[0])
         ReviewDefaults.current.delay = 0
         let untimedArea = Chooser(.screenshot)
+        untimedArea.screenCaptureOptions?.controlsInNotch = true
         untimedArea.confirmRegion(CGRect(x: 0, y: 0, width: 20, height: 20), on: untimedArea.panels[0])
         expect(timedArea.liveDelays == [3] && timedScreen.liveDelays == [3],
                "a timed screenshot counts down after the pick and is taken live")

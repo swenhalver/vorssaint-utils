@@ -11,6 +11,8 @@ enum ScreenshotCountdownTests {
         var countdownRemaining = 0
         var countdownGeneration = 0
         var selection: Bool?
+        /// Dynamic Island holds the controls instead of the toolbar.
+        var controlsGoInNotch = true
         var selections: [ScreenCaptureTool] = []
         func beginSelection(tools: [ScreenCaptureTool], selected: ScreenCaptureTool,
                             showsCaptureMenu: Bool, dedicatedTextCapture: Bool) {
@@ -98,6 +100,15 @@ enum ScreenshotCountdownTests {
         suite.expect(chooser.selections == [.scrolling] && screenshot.captures == 1
                      && chooser.countdown == nil && Clock.main.pending.isEmpty,
                      "each completed countdown runs exactly the requested capture and releases the next one")
+
+        chooser.controlsGoInNotch = false
+        chooser.selections = []
+        QuickToolHUD.ticks = []
+        screenshot.captureScrolling()
+        suite.expect(chooser.selections == [.scrolling] && QuickToolHUD.ticks.isEmpty
+                     && chooser.countdown == nil && Clock.main.pending.isEmpty,
+                     "a scrolling capture opens its toolbar at once, whatever delay is stored")
+        chooser.controlsGoInNotch = true
 
         screenshot.captures = 0
         screenshot.countdownEndsAtCapture = []

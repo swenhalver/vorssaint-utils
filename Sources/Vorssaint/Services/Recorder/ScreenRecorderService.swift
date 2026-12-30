@@ -578,8 +578,11 @@ final class ScreenRecorderService: ObservableObject {
         return true
     }
 
+    /// `delay` is the countdown the capture toolbar decided on, zero for none.
+    /// Without one the Settings countdown runs.
     func record(_ region: RecorderSupport.Region,
-                audioOptions: RecorderSelectionAudioOptions) {
+                audioOptions: RecorderSelectionAudioOptions,
+                delay: Int? = nil) {
         guard prepareForSelection() else { return }
         // A new recording sends the last one's thumbnail on its way first.
         thumbnails.forEach { $0.commit() }
@@ -592,20 +595,21 @@ final class ScreenRecorderService: ObservableObject {
         pendingStartGeneration &+= 1
         let generation = pendingStartGeneration
         prepareCountdown(for: region, wantsMicrophone: audioOptions.microphone,
-                         generation: generation)
+                         delay: delay, generation: generation)
     }
 
     private func prepareCountdown(for region: RecorderSupport.Region,
                                   wantsMicrophone: Bool,
+                                  delay: Int? = nil,
                                   generation: Int) {
         guard pendingStartIsAuthorized(generation) else { return }
         guard wantsMicrophone else {
-            startCountdown(for: region, generation: generation)
+            startCountdown(for: region, delay: delay, generation: generation)
             return
         }
         switch Permissions.shared.microphone {
         case .granted:
-            startCountdown(for: region, generation: generation)
+            startCountdown(for: region, delay: delay, generation: generation)
         case .undetermined:
             isAwaitingMicrophone = true
             Permissions.shared.requestMicrophone { [weak self] granted in
@@ -615,20 +619,20 @@ final class ScreenRecorderService: ObservableObject {
                     QuickToolHUD.show(icon: "mic.slash",
                                       message: self.strings.microphoneUnavailableHUD)
                 }
-                self.startCountdown(for: region, generation: generation)
+                self.startCountdown(for: region, delay: delay, generation: generation)
             }
         case .denied, .unknown:
             QuickToolHUD.show(icon: "mic.slash", message: strings.microphoneUnavailableHUD)
-            startCountdown(for: region, generation: generation)
+            startCountdown(for: region, delay: delay, generation: generation)
         }
     }
 
     // MARK: - Countdown
 
-    private func startCountdown(for region: RecorderSupport.Region, generation: Int) {
+    private func startCountdown(for region: RecorderSupport.Region, delay: Int?, generation: Int) {
         guard pendingStartIsAuthorized(generation), session == nil, !isFinishing else { return }
         let delay = ScreenshotSupport.sanitizedDelay(
-            UserDefaults.standard.integer(forKey: DefaultsKey.recorderCountdown))
+            delay ?? UserDefaults.standard.integer(forKey: DefaultsKey.recorderCountdown))
         guard delay > 0 else {
             beginRecording(region: region, generation: generation)
             return

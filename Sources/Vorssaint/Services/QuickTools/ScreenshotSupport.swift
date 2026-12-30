@@ -203,7 +203,7 @@ extension ScreenCaptureTool {
     /// menu.
     var offersOptions: Bool { self != .color }
 
-    /// The toolbar's Timer button: the tools that wait before they capture.
+    /// The toolbar's timer button: the tools that can wait before they capture.
     var offersTimer: Bool { self == .screenshot || self == .scrolling || self == .recording }
 
     var rememberedTargetKey: String? {
@@ -303,6 +303,44 @@ enum CaptureToolbarMode: String, CaseIterable {
     /// window or screen is being chosen, and not while picking a color or
     /// joining a scrolling page.
     var offersMarkup: Bool { tool != .color && tool != .scrolling }
+}
+
+/// The time on the capture toolbar's timer button. It is the time set in
+/// Settings, or the last one used while Settings has none: the button always
+/// has a time to wait, and showing it never changes the setting.
+enum CaptureTimer {
+    static let choices = ScreenshotSupport.allowedDelays.filter { $0 > 0 }
+    static let defaultSeconds = 3
+
+    static func seconds(stored: Int, last: Int) -> Int {
+        [stored, last].first(where: choices.contains) ?? defaultSeconds
+    }
+
+    private static func keys(for tool: ScreenCaptureTool) -> (stored: String, last: String) {
+        tool == .recording
+            ? (DefaultsKey.recorderCountdown, DefaultsKey.recorderLastCountdown)
+            : (DefaultsKey.screenshotDelay, DefaultsKey.screenshotLastDelay)
+    }
+
+    /// A time picked in the toolbar's menu. Off in Settings stays Off: it
+    /// covers the captures that never show the toolbar, and the menu has no
+    /// way to turn it off again.
+    static func choose(_ seconds: Int, for tool: ScreenCaptureTool, in defaults: UserDefaults = .standard) {
+        guard choices.contains(seconds) else { return }
+        let keys = keys(for: tool)
+        defaults.set(seconds, forKey: keys.last)
+        if ScreenshotSupport.sanitizedDelay(defaults.integer(forKey: keys.stored)) > 0 {
+            defaults.set(seconds, forKey: keys.stored)
+        }
+    }
+
+    /// The Settings picker moved. Turning it off leaves the time it had on
+    /// the timer button.
+    static func settingChanged(from old: Int, to new: Int, for tool: ScreenCaptureTool,
+                               in defaults: UserDefaults = .standard) {
+        guard let seconds = [new, old].first(where: choices.contains) else { return }
+        defaults.set(seconds, forKey: keys(for: tool).last)
+    }
 }
 
 /// Pure logic for the screenshot tool: capture routing, selection geometry,

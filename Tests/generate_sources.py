@@ -2989,6 +2989,10 @@ def main():
         "    fileprivate func confirmWindow(",
         "    fileprivate func confirmRegion(",
         "    private func finishFrozenCrop(",
+        "    private func finishScrolling(",
+        "    private func confirmFromToolbar(",
+        "    private func performToolbarAction(",
+        "    fileprivate func confirmScreen(",
         "    fileprivate func confirmColor(",
     ]
     write("ScreenshotSelectionRefresh.swift", "import Foundation\nimport AppKit\nimport SwiftUI\n"
@@ -2996,6 +3000,7 @@ def main():
           + declaration(selection, "    fileprivate func setSelectionInProgress(").replace("fileprivate func", "func", 1)
           + declaration(selection, "    private var activeMode:").replace("private var", "var", 1)
           + declaration(selection, "    private var pickDelay:").replace("private var", "var", 1)
+          + declaration(selection, "    private var settingsDelay:").replace("private var", "var", 1)
               .replace("UserDefaults.standard", "ReviewDefaults.current")
           + declaration(selection, "    fileprivate var acceptsCaptureInput:").replace("fileprivate var", "var", 1)
           + declaration(selection, "    fileprivate var offersScrollingCapture:").replace("fileprivate var", "var", 1)
@@ -3007,6 +3012,10 @@ def main():
           + "".join(declaration(selection, prefix).replace("fileprivate func", "func", 1)
                     .replace("private func", "func", 1).replace("UserDefaults.standard", "ReviewDefaults.current")
                     for prefix in refresh_methods)
+          + "}\nextension ScreenshotSelectionRefreshContract.Chooser.Options {\n"
+          + declaration(capture_service, "    var toolbarDelay:")
+          + "}\nextension ScreenshotSelectionRefreshContract {\n"
+          + declaration(capture_service, "enum CaptureToolbarAction {")
           + "}\nextension ScreenshotSelectionRefreshContract.View {\n"
           + declaration(selection, "    func captureToolDidChange()")
               # The contract's view has no smart areas or toolbar to offer from.

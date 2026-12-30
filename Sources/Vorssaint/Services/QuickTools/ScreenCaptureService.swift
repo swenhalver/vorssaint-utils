@@ -6,8 +6,12 @@ import Combine
 
 /// What the capture toolbar asks of the selection surface.
 enum CaptureToolbarAction {
-    /// The big button: Capture, Record, or the tool's own verb.
+    /// The big button: Capture, Record, or the tool's own verb. Starts at
+    /// once, whatever time is set.
     case confirm
+    /// The timer button beside it: the same, after a countdown of the
+    /// seconds the button shows.
+    case confirmTimed(Int)
     /// Take the current area, window or screen as a picture and open it in
     /// the markup editor, whatever mode the toolbar is in.
     case markup
@@ -46,9 +50,9 @@ final class ScreenCaptureSelectionOptions: ObservableObject {
     @Published var offersRepeatLastRegion = false
     /// The toolbar's Options menu is open.
     @Published var showsOptions = false
-    /// The open card shows only the timer, from the Capture button's timer segment.
+    /// The open card shows only the timer, from the arrow on the Capture button.
     @Published var optionsShowsTimer = false
-    /// Where the timer segment ends and the Options button starts in the
+    /// Where that arrow ends and the Options button starts in the
     /// capture panel, so the card opens under the button that opened it.
     var timerButtonMaxX: CGFloat?
     var optionsButtonMinX: CGFloat?
@@ -59,6 +63,14 @@ final class ScreenCaptureSelectionOptions: ObservableObject {
     var textRequested = false
     /// Set by the QR button the same way, read once when routed.
     var qrRequested = false
+    /// The countdown of the capture being taken. The timer button sets it for
+    /// that one capture; every other pick on the toolbar leaves it at zero.
+    var timerSeconds = 0
+    /// The wait the toolbar decided on, or nil where Dynamic Island holds the
+    /// controls: those have no timer button, so Settings decides.
+    var toolbarDelay: Int? {
+        controlsInNotch ? nil : timerSeconds
+    }
     var onSelectionChange: (() -> Void)?
     var onTargetChange: (() -> Void)?
     var onToolbarAction: ((CaptureToolbarAction) -> Void)?
@@ -280,9 +292,10 @@ final class ScreenCaptureService: ObservableObject {
         // Only the Copy text shortcut forces OCR. Every other text capture
         // still honors Read QR codes, which is the combined mode.
         let dedicatedTextCapture = fromShortcut && selected == .text
-        // A screenshot's timer runs after the pick (ScreenshotSelectionController);
-        // a scrolling capture's still runs before the surface opens.
-        let delay = selected == .scrolling
+        // The toolbar's timer button starts every countdown after the pick
+        // (ScreenshotSelectionController). Without the toolbar, a scrolling
+        // capture's runs before the surface opens.
+        let delay = selected == .scrolling && controlsGoInNotch
             ? ScreenshotSupport.sanitizedDelay(
                 UserDefaults.standard.integer(forKey: DefaultsKey.screenshotDelay))
             : 0
@@ -293,17 +306,9 @@ final class ScreenCaptureService: ObservableObject {
         }
     }
 
-    /// The toolbar's Timer was set while it is open. The delay runs before
-    /// the surface opens, so the open capture closes and starts over through
-    /// the countdown, in the mode it was in.
-    func restartThroughDelay() {
-        guard selection != nil, let tool = options?.selectedTool else { return }
-        // After the click that chose the timer has been handled.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.selection != nil else { return }
-            self.cancelSelection()
-            self.capture(initial: tool)
-        }
+    /// Dynamic Island holds the capture controls, so no toolbar is shown.
+    private var controlsGoInNotch: Bool {
+        NotchSupport.routesCaptureControls() && NotchService.shared.acceptsSystemFeedback
     }
 
     /// The direct full-screen shortcut and the chooser share one countdown.
@@ -346,7 +351,7 @@ final class ScreenCaptureService: ObservableObject {
                                showsCaptureMenu: Bool, dedicatedTextCapture: Bool = false,
                                forMarkup: Bool = false) {
         guard selection == nil, !ScreenshotSelectionController.isSessionOnScreen else { return }
-        let controlsInNotch = NotchSupport.routesCaptureControls() && NotchService.shared.acceptsSystemFeedback
+        let controlsInNotch = controlsGoInNotch
         lastOpened = (selected, showsCaptureMenu, dedicatedTextCapture)
         let waiting = takeReadySurface(tools: tools, selected: selected,
                                        showsCaptureMenu: showsCaptureMenu,
@@ -464,7 +469,8 @@ final class ScreenCaptureService: ObservableObject {
             }
             self.route(outcome, selected: options.selectedTool,
                        dedicatedTextCapture: options.dedicatedTextCapture,
-                       recorderAudio: options.recorderAudio)
+                       recorderAudio: options.recorderAudio,
+                       toolbarDelay: options.toolbarDelay)
         }
     }
 
@@ -482,7 +488,8 @@ final class ScreenCaptureService: ObservableObject {
     private func route(_ outcome: ScreenshotSelectionController.Outcome,
                        selected: ScreenCaptureTool,
                        dedicatedTextCapture: Bool,
-                       recorderAudio: RecorderSelectionAudioOptions) {
+                       recorderAudio: RecorderSelectionAudioOptions,
+                       toolbarDelay: Int?) {
         guard ScreenshotSupport.captureRouteIsAuthorized(selected: selected) else { return }
         switch outcome {
         case .captured(let capture):
@@ -506,7 +513,8 @@ final class ScreenCaptureService: ObservableObject {
                 return
             }
             ScreenRecorderService.shared.record(region,
-                                                audioOptions: recorderAudio)
+                                                audioOptions: recorderAudio,
+                                                delay: toolbarDelay)
         case .scrollingRegion(let region):
             guard selected == .screenshot || selected == .scrolling else {
                 showFailure(for: selected)

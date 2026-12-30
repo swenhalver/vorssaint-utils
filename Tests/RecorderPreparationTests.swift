@@ -370,6 +370,30 @@ enum RecorderPreparationTests {
                      "zero delay begins preparation without claiming or ending a countdown")
         RecorderWriter.replies.removeFirst()(RecorderWriter())
 
+        // The toolbar's choice wins over the stored countdown, either way.
+        reset()
+        let toolbarNow = Service()
+        toolbarNow.record(region, audioOptions: RecorderSelectionAudioOptions(microphone: false), delay: 0)
+        suite.expect(toolbarNow.isPreparingRecording && QuickToolHUD.ticks.isEmpty,
+                     "Record on the toolbar starts at once with a countdown stored in Settings")
+        RecorderWriter.replies.removeFirst()(RecorderWriter())
+        reset()
+        UserDefaults.delay = 0
+        Permissions.microphoneState = .undetermined
+        let toolbarTimed = Service()
+        toolbarTimed.record(region, audioOptions: RecorderSelectionAudioOptions(microphone: true), delay: 5)
+        Permissions.microphoneReplies.removeFirst()(true)
+        suite.expect(toolbarTimed.countdownIsPending && QuickToolHUD.ticks == [5],
+                     "the timer button's seconds survive the microphone prompt with no countdown stored")
+        _ = toolbarTimed.stopOrCancelActiveCapture()
+        clock.advance()
+        UserDefaults.delay = 3
+        let settings = Service()
+        settings.record(region, audioOptions: RecorderSelectionAudioOptions(microphone: false))
+        suite.expect(QuickToolHUD.ticks == [5, 3], "a recording without the toolbar follows Settings")
+        _ = settings.stopOrCancelActiveCapture()
+        clock.advance()
+
         reset()
         let prompted = Service()
         Permissions.microphoneState = .undetermined

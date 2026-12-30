@@ -293,12 +293,17 @@ final class ScreenshotSelectionController {
         }
     }
 
-    /// The screenshot timer runs after the pick, as macOS's does: the area,
-    /// window or screen is chosen first, the surface leaves, and the shot is
-    /// taken live when the countdown ends, so a menu or hover state opened
-    /// meanwhile is in it. Read at the pick, since the toolbar's Options can
-    /// change it mid-session.
+    /// The timer runs after the pick, as macOS's does: the area, window or
+    /// screen is chosen first, the surface leaves, and the shot is taken live
+    /// when the countdown ends, so a menu or hover state opened meanwhile is
+    /// in it. On the toolbar only its timer button waits; a surface without
+    /// the toolbar follows Settings.
     private var pickDelay: Int {
+        screenCaptureOptions?.toolbarDelay ?? settingsDelay
+    }
+
+    /// The wait set in Settings, for the captures it applies to.
+    private var settingsDelay: Int {
         guard !scrollingCaptureEnabled,
               activeTool == .screenshot || (activeTool == nil && baseMode == .image) else { return 0 }
         return ScreenshotSupport.sanitizedDelay(
@@ -693,21 +698,23 @@ final class ScreenshotSelectionController {
             finish(.cancelled)
         case .confirm:
             if !confirmFromToolbar() { NSSound.beep() }
+        case .confirmTimed(let seconds):
+            if !confirmFromToolbar(after: seconds) { NSSound.beep() }
         case .markup:
             screenCaptureOptions?.markupRequested = true
-            if !confirmFromToolbar() {
+            if !confirmFromToolbar(after: settingsDelay) {
                 screenCaptureOptions?.markupRequested = false
                 NSSound.beep()
             }
         case .text:
             screenCaptureOptions?.textRequested = true
-            if !confirmFromToolbar() {
+            if !confirmFromToolbar(after: settingsDelay) {
                 screenCaptureOptions?.textRequested = false
                 NSSound.beep()
             }
         case .qr:
             screenCaptureOptions?.qrRequested = true
-            if !confirmFromToolbar() {
+            if !confirmFromToolbar(after: settingsDelay) {
                 screenCaptureOptions?.qrRequested = false
                 NSSound.beep()
             }
@@ -715,10 +722,19 @@ final class ScreenshotSelectionController {
     }
 
     /// The toolbar's big button, and Markup: the area being adjusted, the
-    /// screen the toolbar is on, or the window last pointed at.
-    private func confirmFromToolbar() -> Bool {
+    /// screen the toolbar is on, or the window last pointed at. The timer
+    /// button passes its seconds, and Markup, text and QR the Settings delay.
+    private func confirmFromToolbar(after seconds: Int = 0) -> Bool {
         guard acceptsCaptureInput, !isPickingColor,
               !panels.contains(where: { $0.overlayView.isDragging }) else { return false }
+        screenCaptureOptions?.timerSeconds = seconds
+        defer {
+            // With nothing to take yet the surface stays up, and the pick
+            // that follows must not wait for this click's timer.
+            if !finished, !panels.allSatisfy({ $0.overlayView.isCapturePending }) {
+                screenCaptureOptions?.timerSeconds = 0
+            }
+        }
         switch captureTarget {
         case .portion:
             return confirmAdjustedSelection()
@@ -1121,7 +1137,7 @@ final class ScreenshotSelectionController {
         markCapturePending()
         Self.lastRegion = (panel.displayID, viewRect)
         if scrollingCaptureEnabled {
-            finish(.scrollingRegion(region(fromView: viewRect, on: panel, windowID: nil)))
+            finishScrolling(region(fromView: viewRect, on: panel, windowID: nil))
             return
         }
         if activeMode == .geometry {
@@ -1144,6 +1160,23 @@ final class ScreenshotSelectionController {
                             fromFlippedView: viewRect,
                             screenFrame: panel.screenFrame),
                         delay: delay)
+        }
+    }
+
+    /// Hands the picked area to the scrolling capture, after the countdown
+    /// when the timer button started it.
+    private func finishScrolling(_ region: RecorderSupport.Region) {
+        let delay = pickDelay
+        guard delay > 0 else {
+            finish(.scrollingRegion(region))
+            return
+        }
+        retirePanels()
+        Task { @MainActor [weak self] in
+            guard let self, await self.countDown(delay) else { return }
+            // The countdown leaves the screen before the first frame.
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            self.finish(.scrollingRegion(region))
         }
     }
 
@@ -1171,7 +1204,7 @@ final class ScreenshotSelectionController {
         guard acceptsCaptureInput, activeMode != .color else { return }
         markCapturePending()
         if scrollingCaptureEnabled {
-            finish(.scrollingRegion(region(fromView: frame, on: panel, windowID: windowID)))
+            finishScrolling(region(fromView: frame, on: panel, windowID: windowID))
             return
         }
         if activeMode == .geometry {
@@ -1223,7 +1256,11 @@ final class ScreenshotSelectionController {
         if activeMode == .geometry {
             let whole = CGRect(origin: .zero, size: panel.screenFrame.size)
             let selected = region(fromView: whole, on: panel, windowID: nil)
-            finish(scrollingCaptureEnabled ? .scrollingRegion(selected) : .region(selected))
+            if scrollingCaptureEnabled {
+                finishScrolling(selected)
+            } else {
+                finish(.region(selected))
+            }
             return
         }
         let delay = pickDelay
@@ -1897,8 +1934,8 @@ private final class ScreenshotOverlayView: NSView {
         let margin = ScreenshotSupport.captureToolbarMargin
         // Under the button that opened it, as a menu opens under its title.
         // The buttons report their place in the panel, which this view fills.
-        // The timer segment ends the Capture button, so its menu lines up
-        // with the segment's right edge; Options opens from its left edge.
+        // The timer's arrow ends the Capture button, so its menu lines up
+        // with the arrow's right edge; Options opens from its left edge.
         let panelX = { (value: CGFloat) in self.convert(NSPoint(x: value, y: 0), from: nil).x }
         var x: CGFloat
         if screenCaptureOptions?.optionsShowsTimer == true, let maxX = screenCaptureOptions?.timerButtonMaxX {

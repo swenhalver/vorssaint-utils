@@ -118,6 +118,12 @@ struct ScreenRecordingCaptureSettings: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .onChange(of: countdown) { old, new in
+                    CaptureTimer.settingChanged(from: old, to: new, for: .recording)
+                }
+                Text(toolbarStrings.timerCaption)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle(strings.systemAudioToggle, isOn: $systemAudio)
                     Text(strings.systemAudioCaption)

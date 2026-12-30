@@ -769,6 +769,9 @@ enum DefaultsKey {
     static let screenshotLoupeSteppedZoomByDefault = "screenshotLoupeSteppedZoomByDefault"
     static let screenshotDownscale = "screenshotDownscale"
     static let screenshotDelay = "screenshotDelay"
+    /// The last time other than Off, which the toolbar's timer button waits
+    /// while `screenshotDelay` is Off.
+    static let screenshotLastDelay = "screenshotLastDelay"
     static let screenshotLastTool = "screenshotLastTool"
     static let screenshotLastColor = "screenshotLastColor"
     static let screenshotLastStroke = "screenshotLastStroke"
@@ -813,6 +816,8 @@ enum DefaultsKey {
     static let recorderShortcutEnabled = "recorderShortcutEnabled"
     static let recorderShortcut = "recorderShortcut"
     static let recorderCountdown = "recorderCountdown"
+    /// The same for `recorderCountdown`.
+    static let recorderLastCountdown = "recorderLastCountdown"
     static let recorderQuality = "recorderQuality"
     static let recorderFrameRate = "recorderFrameRate"
     static let recorderSystemAudio = "recorderSystemAudio"
@@ -2030,6 +2035,7 @@ enum Defaults {
         DefaultsKey.recorderShortcutEnabled: false,
         DefaultsKey.recorderShortcut: GlobalShortcut.screenRecorderDefault.storageValue,
         DefaultsKey.recorderCountdown: 3,
+        DefaultsKey.recorderLastCountdown: CaptureTimer.defaultSeconds,
         DefaultsKey.recorderQuality: RecorderSupport.Quality.balanced.rawValue,
         DefaultsKey.recorderFrameRate: 60,
         DefaultsKey.recorderSystemAudio: true,
@@ -2091,6 +2097,7 @@ enum Defaults {
         DefaultsKey.screenshotLoupeSteppedZoomByDefault: false,
         DefaultsKey.screenshotDownscale: false,
         DefaultsKey.screenshotDelay: 0,
+        DefaultsKey.screenshotLastDelay: CaptureTimer.defaultSeconds,
         DefaultsKey.screenshotLastTool: "arrow",
         DefaultsKey.screenshotLastColor: "red",
         DefaultsKey.screenshotLastStroke: "medium",

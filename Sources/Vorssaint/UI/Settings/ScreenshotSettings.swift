@@ -155,6 +155,12 @@ struct ScreenshotCaptureSettings: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .onChange(of: delay) { old, new in
+                    CaptureTimer.settingChanged(from: old, to: new, for: .screenshot)
+                }
+                Text(FeatureStrings.captureToolbar(l10n.language).timerCaption)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 if tool != .scrolling {
                     Toggle(strings.pointerToggle, isOn: $includePointer)
                 }
