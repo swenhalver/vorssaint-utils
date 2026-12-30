@@ -111,6 +111,13 @@ if (( DEV || INSTALL )) && [[ -z "$(developer_id_identity)" ]] \
     fi
 fi
 
+# Fan Control and its root helper only accept each other's signature. A build
+# signed with the local identity has no team ID to match, so it pins that exact
+# certificate instead. Developer ID, ad-hoc and CI builds keep the team ID.
+if (( ! DEV && ! TEST )) && [[ -z "$(developer_id_identity)" ]] && legacy_identity_installed; then
+    BUILD_VARIANT_FLAGS+=(-D VORSSAINT_LOCAL_SIGNING)
+fi
+
 codesign_with_timestamp_retry() {
     local attempt
     for attempt in 1 2 3; do
@@ -662,6 +669,7 @@ if (( TEST )); then
         ./Tests/UninstallSpacesTests.sh || test_status=1
         ./Tests/FinderExtensionUninstallTests.sh || test_status=1
         ./Tests/DeveloperInstallIsolationTests.sh || test_status=1
+        ./Tests/FanControlSigningTests.sh || test_status=1
     fi
     discard_test_preferences || test_status=1
     exit $test_status
