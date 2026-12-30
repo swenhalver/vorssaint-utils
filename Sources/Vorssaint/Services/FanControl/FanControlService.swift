@@ -86,6 +86,68 @@ final class FanControlService: ObservableObject {
         timer?.invalidate()
     }
 
+    static func recoverAtLaunch() {
+        #if VORSSAINT_DEVELOPMENT || VORSSAINT_LOCAL_SIGNING
+        if shared.renewLocalRegistration() { return }
+        #endif
+        recoverIfNeeded()
+    }
+
+    #if VORSSAINT_DEVELOPMENT || VORSSAINT_LOCAL_SIGNING
+    /// Without a team ID, macOS ties the daemon's registration to the exact
+    /// helper it was registered with and refuses to launch any other build of
+    /// it. The new helper can then never answer, which is what the ordinary
+    /// replacement waits for, so a changed helper is registered again here
+    /// before anything asks it to run. Unregistering terminates a daemon that
+    /// is still running, and it hands the fans back to the system before exit.
+    /// Returns whether launch recovery now waits for the new registration.
+    private func renewLocalRegistration() -> Bool {
+        let current = Self.helperVersion
+        guard AppFeature.fanControl.isAvailable, registrationAttemptedVersion != current,
+              UserDefaults.standard.string(forKey: DefaultsKey.fanControlHelperVersion) != current else { return false }
+        refreshAccessState()
+        guard accessState == .enabled else { return false }
+        registrationAttemptedVersion = current
+        let generation = beginRequest(.replaceRegistration)
+        isWorking = true
+        Self.appService.unregister { error in
+            DispatchQueue.main.async {
+                guard generation == self.requestGeneration else { return }
+                self.requestInFlight = nil
+                self.isWorking = false
+                if let error {
+                    Self.log.error("Could not remove the previous fan helper: \(error.localizedDescription, privacy: .public)")
+                } else {
+                    UserDefaults.standard.removeObject(forKey: DefaultsKey.fanControlHelperVersion)
+                    if AppFeature.fanControl.isAvailable { self.registerRenewedHelper(current) }
+                }
+                self.refreshAccessState()
+                guard AppFeature.fanControl.isAvailable else {
+                    self.restoreThenUnregister()
+                    return
+                }
+                Self.recoverIfNeeded()
+                self.requestStatus()
+            }
+        }
+        return true
+    }
+
+    private func registerRenewedHelper(_ version: String) {
+        do {
+            try Self.appService.register()
+            Self.log.notice("Registered the updated fan helper")
+        } catch {
+            Self.log.error("Could not register the updated fan helper: \(error.localizedDescription, privacy: .public)")
+        }
+        // Awaiting approval still counts: the pending item is this helper.
+        let status = Self.appService.status
+        if status == .enabled || status == .requiresApproval {
+            UserDefaults.standard.set(version, forKey: DefaultsKey.fanControlHelperVersion)
+        }
+    }
+    #endif
+
     static func recoverIfNeeded() {
         if UserDefaults.standard.bool(forKey: DefaultsKey.fanControlUnregisterPending) {
             if !AppFeature.fanControl.isAvailable {
